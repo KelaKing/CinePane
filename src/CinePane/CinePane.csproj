@@ -1,0 +1,39 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows10.0.19041.0</TargetFramework>
+    <Platforms>x64</Platforms>
+    <PlatformTarget>x64</PlatformTarget>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <UseWinUI>true</UseWinUI>
+    <WindowsPackageType>None</WindowsPackageType>
+    <WindowsAppSDKSelfContained>true</WindowsAppSDKSelfContained>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <DefineConstants>$(DefineConstants);DISABLE_XAML_GENERATED_MAIN</DefineConstants>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <Nullable>enable</Nullable>
+    <RollForward>Major</RollForward>
+    <PublishAot>false</PublishAot>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.WindowsAppSDK" Version="2.4.0" />
+    <PackageReference Include="Microsoft.Windows.SDK.BuildTools" Version="10.0.28000.2705" />
+    <PackageReference Include="Vortice.Direct3D11" Version="3.9.0" />
+    <PackageReference Include="Vortice.DXGI" Version="3.9.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Content Include="Assets\Lagoon.mkv" CopyToOutputDirectory="PreserveNewest" Condition="Exists('Assets\Lagoon.mkv')" />
+    <Content Include="..\..\native\libmpv-2.dll" Link="libmpv-2.dll" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <Target Name="PrepareLibMpv" BeforeTargets="PrepareForBuild" Condition="'$(DesignTimeBuild)' != 'true'">
+    <Exec Condition="!Exists('..\..\native\libmpv-2.dll')" Command="call &quot;..\..\native\GetMpv.cmd&quot;" />
+    <GetFileHash Files="..\..\native\libmpv-2.dll" Algorithm="SHA256">
+      <Output TaskParameter="Hash" PropertyName="LibMpvHash" />
+    </GetFileHash>
+    <Error Condition="'$(LibMpvHash)' != 'cd99c0f06abd0090a4d216f24755aefa2d7cc594b623959dce961dc52333cd46'"
+           Text="SHA-256 mismatch: native\libmpv-2.dll. See README.md." />
+  </Target>
+</Project>

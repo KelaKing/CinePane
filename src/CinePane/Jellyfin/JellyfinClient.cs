@@ -1,0 +1,243 @@
+using System;
+using System.IO;
+using System.Linq;
+using System.Net;
+using System.Net.Http;
+using System.Net.Http.Headers;
+using System.Net.Http.Json;
+using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
+
+namespace CinePane.Jellyfin;
+
+internal sealed class JellyfinException(string message, bool expired = false) : IOException(message)
+{
+    internal bool Expired { get; } = expired;
+}
+
+internal sealed class SavedLogin
+{
+    public required string Server { get; init; }
+    public required string ServerId { get; init; }
+    public required string DeviceId { get; init; }
+    public required string Token { get; init; }
+}
+
+internal sealed record UserData(long PlaybackPositionTicks);
+internal sealed record MediaItem(string Id, string Name, int? ProductionYear, long? RunTimeTicks,
+    UserData? UserData, string? CollectionType)
+{
+    public string Description
+    {
+        get
+        {
+            string year = ProductionYear?.ToString() ?? "电影";
+            string length = RunTimeTicks is > 0 ? $"  ·  {TimeSpan.FromTicks(RunTimeTicks.Value).TotalMinutes:0} 分钟" : "";
+            return UserData?.PlaybackPositionTicks is > 0
+                ? $"{year}{length}  ·  续播 {TimeSpan.FromTicks(UserData.PlaybackPositionTicks):h\\:mm\\:ss}"
+                : year + length;
+        }
+    }
+}
+internal sealed record ItemPage(MediaItem[] Items, int TotalRecordCount);
+
+internal sealed class JellyfinClient : IDisposable
+{
+    private sealed record ServerInfo(string Id, string ProductName, string Version);
+    private sealed record User(string Id, string Name);
+    private sealed record Authentication(User? User, string? AccessToken);
+    private sealed record MediaSource(string Id, string Protocol, bool SupportsDirectPlay, bool RequiresOpening,
+        bool RequiresClosing, bool IsInfiniteStream, bool IsRemote);
+    private sealed record PlaybackInfo(MediaSource[]? MediaSources, string? PlaySessionId, string? ErrorCode);
+
+    private const string ClientName = "CinePane";
+    private static readonly JsonSerializerOptions Json = new() { PropertyNameCaseInsensitive = true };
+    private static readonly object Profile = new
+    {
+        Name = ClientName,
+        DirectPlayProfiles = new[]
+        {
+            new
+            {
+                Type = "Video", Container = "mkv,mp4,m4v,mov,webm", VideoCodec = "h264,hevc,av1,vp9",
+                AudioCodec = "aac,mp3,ac3,eac3,dts,truehd,flac,opus,vorbis"
+            }
+        },
+        TranscodingProfiles = Array.Empty<object>(),
+        SubtitleProfiles = new[] { "srt", "subrip", "ass", "ssa", "mov_text", "pgssub" }
+            .Select(format => new { Format = format, Method = "Embed" }).ToArray()
+    };
+
+    internal const int PageSize = 40;
+    private readonly HttpClient http;
+    private readonly string deviceId;
+    private Guid userId;
+    internal string UserName { get; private set; } = "";
+    internal string Version { get; private set; } = "";
+
+    internal JellyfinClient(string address, string? savedDeviceId = null)
+    {
+        if (!Uri.TryCreate(address.Trim(), UriKind.Absolute, out var server) ||
+            (server.Scheme != Uri.UriSchemeHttps && !(server.Scheme == Uri.UriSchemeHttp && server.IsLoopback)) ||
+            server.UserInfo.Length != 0 || server.Query.Length != 0 || server.Fragment.Length != 0)
+            throw new JellyfinException("请输入不含凭据和查询参数的 HTTPS 服务器地址。本机也可使用 HTTP。");
+
+        deviceId = savedDeviceId == null ? Guid.NewGuid().ToString("N") : ParseId(savedDeviceId).ToString("N");
+        http = new HttpClient(new HttpClientHandler
+        {
+            AllowAutoRedirect = false, UseCookies = false, UseProxy = !server.IsLoopback
+        })
+        {
+            BaseAddress = new Uri(server.AbsoluteUri.TrimEnd('/') + "/"),
+            Timeout = TimeSpan.FromSeconds(12)
+        };
+        SetAuthorization(null);
+    }
+
+    private void SetAuthorization(string? token)
+    {
+        string fields = $"Client=\"{ClientName}\", Device=\"Windows\", DeviceId=\"{deviceId}\", Version=\"0.1.0\"";
+        if (token != null)
+        {
+            if (token.Length == 0 || token.Any(c => c <= ' ' || c >= 127 || c is '"' or '\\' or ','))
+                throw new JellyfinException("服务器返回的访问令牌无效。", true);
+            fields += $", Token=\"{token}\"";
+        }
+        http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("MediaBrowser", fields);
+    }
+
+    internal async Task<SavedLogin> SignInAsync(string username, string password, SavedLogin? saved, CancellationToken ct)
+    {
+        var info = await GetAsync<ServerInfo>("System/Info/Public", ct);
+        if (info.ProductName?.StartsWith("Jellyfin", StringComparison.OrdinalIgnoreCase) != true ||
+            string.IsNullOrWhiteSpace(info.Id))
+            throw new JellyfinException("该地址没有返回有效的 Jellyfin 服务信息，请检查服务器根地址和子路径。");
+        Version = info.Version;
+
+        User user;
+        string token;
+        if (saved == null)
+        {
+            var result = await PostAsync<Authentication>("Users/AuthenticateByName", new { Username = username, Pw = password }, ct);
+            if (result.User == null || string.IsNullOrEmpty(result.AccessToken))
+                throw new JellyfinException("登录响应缺少用户或访问令牌。");
+            user = result.User;
+            token = result.AccessToken;
+            SetAuthorization(token);
+        }
+        else
+        {
+            if (saved.Server != http.BaseAddress!.AbsoluteUri || saved.ServerId != info.Id)
+                throw new JellyfinException("服务器与已保存的登录不匹配，请重新登录。");
+            token = saved.Token;
+            SetAuthorization(token);
+            user = await GetAsync<User>("Users/Me", ct);
+        }
+        userId = ParseId(user.Id);
+        UserName = user.Name;
+        return new SavedLogin { Server = http.BaseAddress!.AbsoluteUri, ServerId = info.Id, DeviceId = deviceId, Token = token };
+    }
+
+    internal async Task<MediaItem[]> GetLibrariesAsync(CancellationToken ct)
+    {
+        var views = await GetAsync<ItemPage>($"UserViews?userId={userId:N}", ct);
+        return views.Items?.OrderByDescending(v => v.CollectionType == "movies").ToArray()
+            ?? throw new JellyfinException("服务器没有返回有效的媒体库列表。");
+    }
+
+    internal async Task<ItemPage> GetMoviesAsync(MediaItem library, int offset, CancellationToken ct)
+    {
+        var result = await GetAsync<ItemPage>($"Items?userId={userId:N}&parentId={ParseId(library.Id):N}" +
+            $"&recursive=true&includeItemTypes=Movie&sortBy=SortName&sortOrder=Ascending&startIndex={offset}" +
+            $"&limit={PageSize}&enableUserData=true&enableTotalRecordCount=true&enableImages=false", ct);
+        return result.Items != null ? result : throw new JellyfinException("服务器没有返回有效的电影列表。");
+    }
+
+    internal async Task<PlaybackSession> PrepareAsync(MediaItem movie, CancellationToken ct)
+    {
+        Guid itemId = ParseId(movie.Id);
+        var item = await GetAsync<MediaItem>($"Items/{itemId:N}?userId={userId:N}", ct);
+        long start = item.UserData?.PlaybackPositionTicks ?? 0;
+        if (start < 0 || start >= item.RunTimeTicks) start = 0;
+        var info = await PostAsync<PlaybackInfo>($"Items/{itemId:N}/PlaybackInfo", new
+        {
+            UserId = userId, StartTimeTicks = start, DeviceProfile = Profile,
+            EnableDirectPlay = true, EnableDirectStream = false, EnableTranscoding = false, AutoOpenLiveStream = false
+        }, ct);
+        if (info.ErrorCode == "NotAllowed") throw new JellyfinException("当前用户无权播放此影片。");
+        if (info.ErrorCode == "RateLimitExceeded") throw new JellyfinException("服务器已达到播放数量限制。");
+        var source = info.MediaSources?.FirstOrDefault(s => s.SupportsDirectPlay && s.Protocol == "File" &&
+            !s.IsRemote && !s.RequiresOpening && !s.RequiresClosing && !s.IsInfiniteStream && !string.IsNullOrEmpty(s.Id));
+        if (info.ErrorCode != null || source == null)
+            throw new JellyfinException("此影片没有可用的直放源。当前仅支持 Direct Play，不支持重封装或转码。");
+        if (string.IsNullOrWhiteSpace(info.PlaySessionId)) throw new JellyfinException("服务器未返回播放会话标识。");
+
+        // Never use the server's filesystem path, arbitrary URLs or required headers as a media endpoint.
+        string path = $"Videos/{itemId:N}/stream?static=true&deviceId={deviceId}" +
+            $"&mediaSourceId={Uri.EscapeDataString(source.Id)}&playSessionId={Uri.EscapeDataString(info.PlaySessionId)}";
+        var input = await RangeInput.OpenAsync((offset, token) => OpenRangeAsync(path, offset, token), ct);
+        return new PlaybackSession(this, input, movie.Name, itemId, source.Id, info.PlaySessionId, start);
+    }
+
+    private async Task<HttpResponseMessage> OpenRangeAsync(string path, long offset, CancellationToken ct)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Get, path);
+        request.Headers.Range = new RangeHeaderValue(offset, null);
+        return await SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+    }
+
+    internal Task LogoutAsync(CancellationToken ct) => ReportAsync("Sessions/Logout", null, ct);
+
+    internal async Task ReportAsync(string path, object? data, CancellationToken ct)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Post, path);
+        if (data != null) request.Content = JsonContent.Create(data, options: Json);
+        using var response = await SendAsync(request, HttpCompletionOption.ResponseContentRead, ct);
+    }
+
+    private Task<T> GetAsync<T>(string path, CancellationToken ct) =>
+        ReadAsync<T>(new HttpRequestMessage(HttpMethod.Get, path), ct);
+
+    private Task<T> PostAsync<T>(string path, object data, CancellationToken ct) =>
+        ReadAsync<T>(new HttpRequestMessage(HttpMethod.Post, path) { Content = JsonContent.Create(data, options: Json) }, ct);
+
+    private async Task<T> ReadAsync<T>(HttpRequestMessage request, CancellationToken ct)
+    {
+        using (request)
+        using (var response = await SendAsync(request, HttpCompletionOption.ResponseContentRead, ct))
+        {
+            try
+            {
+                return await response.Content.ReadFromJsonAsync<T>(Json, ct)
+                    ?? throw new JellyfinException("服务器返回了空响应。");
+            }
+            catch (JsonException) { throw new JellyfinException("无法解析 Jellyfin 响应，请确认服务器地址和版本。"); }
+        }
+    }
+
+    private async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, HttpCompletionOption completion, CancellationToken ct)
+    {
+        HttpResponseMessage response;
+        try { response = await http.SendAsync(request, completion, ct).ConfigureAwait(false); }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested) { throw new JellyfinException("连接 Jellyfin 超时。"); }
+        catch (HttpRequestException) { throw new JellyfinException("无法连接 Jellyfin，请检查地址、网络或证书。"); }
+
+        if (response.IsSuccessStatusCode) return response;
+        var status = response.StatusCode;
+        response.Dispose();
+        throw status switch
+        {
+            HttpStatusCode.Unauthorized => new JellyfinException("登录失败或会话已过期，请重新登录。", true),
+            HttpStatusCode.Forbidden => new JellyfinException("服务器拒绝访问，请检查账户权限。"),
+            >= HttpStatusCode.MultipleChoices and < HttpStatusCode.BadRequest =>
+                new JellyfinException("已阻止重定向，请直接填写最终的 Jellyfin 服务器地址。"),
+            _ => new JellyfinException($"Jellyfin 请求失败 (HTTP {(int)status})。")
+        };
+    }
+
+    private static Guid ParseId(string value) => Guid.TryParse(value, out var id) && id != Guid.Empty
+        ? id : throw new JellyfinException("Jellyfin 标识无效，请重新登录或刷新媒体库。");
+
+    public void Dispose() => http.Dispose();
+}
