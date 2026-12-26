@@ -15,6 +15,8 @@ dotnet run --project .\src\CinePane -c Release --no-build
 
 You can also open the solution in Visual Studio and select x64. The project targets `net10.0-windows10.0.19041.0`, uses unpackaged mode and a self-contained Windows App SDK, and retains an explicit STA entry point.
 
+The executable and window use the multi-resolution [CinePane.ico](src/CinePane/Assets/CinePane.ico). The home page uses the transparent [CinePane.png](src/CinePane/Assets/CinePane.png). To publish the unpackaged app with its WinUI resource index, run `dotnet publish .\src\CinePane\CinePane.csproj -c Release -p:EnableMsixTooling=true`. Keep the `Assets` directory alongside the executable.
+
 On the first build, [GetMpv.cmd](native/GetMpv.cmd) downloads a pinned x64 development build from SourceForge or GitHub, with resumable downloads. The script validates the archive, extracts the DLL, and validates the extracted DLL. It also verifies the DLL's SHA-256 hash on every build. For an offline build, place [the same archive](https://github.com/shinchiro/mpv-winbuild-cmake/releases/download/20261108/mpv-dev-x86_64-20261108-git-55d3feb45c.7z), keeping its original name, or the contained DLL in the `native` directory in advance. If validation fails, remove the invalid file and retry instead of skipping validation.
 
 ```text

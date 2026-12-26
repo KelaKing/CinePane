@@ -16,13 +16,7 @@
             <ContentControl x:Name="HomeControls" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch">
                 <Grid Margin="24,14,24,18" RowSpacing="12" RowDefinitions="Auto,*,Auto" MaxWidth="1040">
                     <Grid ColumnDefinitions="Auto,*,Auto,Auto" ColumnSpacing="8">
-                        <Viewbox Width="30" Height="30" Margin="0,0,4,0">
-                            <Canvas Width="36" Height="36">
-                                <Path Fill="#FFBA89" Data="M3,20 A15,15 0 0 1 33,20 Z"/>
-                                <Path Stroke="#FFBA89" StrokeThickness="2" StrokeStartLineCap="Round"
-                                      StrokeEndLineCap="Round" Data="M4,24 L32,24 M10,28 L26,28 M15,32 L21,32"/>
-                            </Canvas>
-                        </Viewbox>
+                        <Image Source="ms-appx:///Assets/CinePane.png" Width="30" Height="30" Margin="0,0,4,0"/>
                         <TextBlock Grid.Column="1" Text="{x:Bind Title}" FontSize="17" FontWeight="SemiBold"
                                    TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
                         <Button x:Name="SampleButton" Grid.Column="2" Click="OnSample"

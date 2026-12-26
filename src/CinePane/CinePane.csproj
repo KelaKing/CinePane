@@ -9,6 +9,7 @@
     <WindowsPackageType>None</WindowsPackageType>
     <WindowsAppSDKSelfContained>true</WindowsAppSDKSelfContained>
     <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>Assets\CinePane.ico</ApplicationIcon>
     <DefineConstants>$(DefineConstants);DISABLE_XAML_GENERATED_MAIN</DefineConstants>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <Nullable>enable</Nullable>
@@ -24,6 +25,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <Content Update="Assets\CinePane.ico;Assets\CinePane.png" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="Assets\Lagoon.mkv" CopyToOutputDirectory="PreserveNewest" Condition="Exists('Assets\Lagoon.mkv')" />
     <Content Include="..\..\native\libmpv-2.dll" Link="libmpv-2.dll" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>

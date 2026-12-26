@@ -30,6 +30,7 @@ public sealed partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        AppWindow.SetIcon(Path.Combine(AppContext.BaseDirectory, "Assets", "CinePane.ico"));
         AppWindow.ResizeClient(new SizeInt32(1088, 612));
         AppWindow.Closing += OnClosing;
     }
