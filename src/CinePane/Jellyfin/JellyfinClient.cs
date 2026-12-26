@@ -22,24 +22,32 @@ internal sealed class SavedLogin
     public required string ServerId { get; init; }
     public required string DeviceId { get; init; }
     public required string Token { get; init; }
+    public Guid? UserId { get; init; }
+    public string? UserName { get; init; }
+    public DateTimeOffset LastUsed { get; init; }
 }
 
 internal sealed record UserData(long PlaybackPositionTicks);
 internal sealed record MediaItem(string Id, string Name, int? ProductionYear, long? RunTimeTicks,
-    UserData? UserData, string? CollectionType)
+    UserData? UserData, string? CollectionType, ImageTags? ImageTags)
 {
+    public double Progress => RunTimeTicks is > 0 && UserData?.PlaybackPositionTicks is > 0
+        ? Math.Clamp(100.0 * UserData.PlaybackPositionTicks / RunTimeTicks.Value, 0, 100) : 0;
+
+    public string Resume => UserData?.PlaybackPositionTicks is > 0
+        ? $"续播 {TimeSpan.FromTicks(UserData.PlaybackPositionTicks):h\\:mm\\:ss}" : "";
+
     public string Description
     {
         get
         {
             string year = ProductionYear?.ToString() ?? "电影";
             string length = RunTimeTicks is > 0 ? $"  ·  {TimeSpan.FromTicks(RunTimeTicks.Value).TotalMinutes:0} 分钟" : "";
-            return UserData?.PlaybackPositionTicks is > 0
-                ? $"{year}{length}  ·  续播 {TimeSpan.FromTicks(UserData.PlaybackPositionTicks):h\\:mm\\:ss}"
-                : year + length;
+            return year + length;
         }
     }
 }
+internal sealed record ImageTags(string? Primary);
 internal sealed record ItemPage(MediaItem[] Items, int TotalRecordCount);
 
 internal sealed class JellyfinClient : IDisposable
@@ -135,8 +143,14 @@ internal sealed class JellyfinClient : IDisposable
             user = await GetAsync<User>("Users/Me", ct);
         }
         userId = ParseId(user.Id);
+        if (saved?.UserId is Guid expected && userId != expected)
+            throw new JellyfinException("已保存的登录与服务器返回的账号不匹配，请重新登录。", true);
         UserName = user.Name;
-        return new SavedLogin { Server = http.BaseAddress!.AbsoluteUri, ServerId = info.Id, DeviceId = deviceId, Token = token };
+        return new SavedLogin
+        {
+            Server = http.BaseAddress!.AbsoluteUri, ServerId = info.Id, DeviceId = deviceId, Token = token,
+            UserId = userId, UserName = user.Name, LastUsed = DateTimeOffset.UtcNow
+        };
     }
 
     internal async Task<MediaItem[]> GetLibrariesAsync(CancellationToken ct)
@@ -146,12 +160,21 @@ internal sealed class JellyfinClient : IDisposable
             ?? throw new JellyfinException("服务器没有返回有效的媒体库列表。");
     }
 
-    internal async Task<ItemPage> GetMoviesAsync(MediaItem library, int offset, CancellationToken ct)
+    internal async Task<ItemPage> GetMoviesAsync(MediaItem library, int offset, string search, CancellationToken ct)
     {
         var result = await GetAsync<ItemPage>($"Items?userId={userId:N}&parentId={ParseId(library.Id):N}" +
             $"&recursive=true&includeItemTypes=Movie&sortBy=SortName&sortOrder=Ascending&startIndex={offset}" +
-            $"&limit={PageSize}&enableUserData=true&enableTotalRecordCount=true&enableImages=false", ct);
+            $"&limit={PageSize}&enableUserData=true&enableTotalRecordCount=true&enableImages=true&enableImageTypes=Primary" +
+            (search.Length == 0 ? "" : $"&searchTerm={Uri.EscapeDataString(search)}"), ct);
         return result.Items != null ? result : throw new JellyfinException("服务器没有返回有效的电影列表。");
+    }
+
+    internal async Task<byte[]> GetPosterAsync(string movieId, string tag, CancellationToken ct)
+    {
+        string path = $"Items/{ParseId(movieId):N}/Images/Primary?maxWidth=360&quality=85&tag={Uri.EscapeDataString(tag)}";
+        using var request = new HttpRequestMessage(HttpMethod.Get, path);
+        using var response = await SendAsync(request, HttpCompletionOption.ResponseContentRead, ct);
+        return await response.Content.ReadAsByteArrayAsync(ct);
     }
 
     internal async Task<PlaybackSession> PrepareAsync(MediaItem movie, CancellationToken ct)

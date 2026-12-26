@@ -19,6 +19,8 @@ $listener.Prefixes.Add("$address/")
 $state = [hashtable]::Synchronized(@{
     Mode = 'play'; Position = 0L; Starts = 0; Progress = 0; Stops = 0; Ranges = 0
     Movie = [guid]::NewGuid().ToString('N'); Data = [IO.File]::ReadAllBytes((Resolve-Path $Media))
+    Poster = [IO.File]::ReadAllBytes((Resolve-Path "$PSScriptRoot\..\src\CinePane\Assets\CinePane.png"))
+    Posters = 0; Restores = 0; Logouts = 0
     ReleaseDelay = [Threading.ManualResetEvent]::new($false)
 })
 $server = [PowerShell]::Create()
@@ -27,7 +29,10 @@ $null = $server.AddScript({
     $ErrorActionPreference = 'Stop'
     $token = [guid]::NewGuid().ToString('N')
     $user = [guid]::NewGuid().ToString('N')
+    $otherToken = [guid]::NewGuid().ToString('N')
+    $otherUser = [guid]::NewGuid().ToString('N')
     $library = [guid]::NewGuid().ToString('N')
+    $secondLibrary = [guid]::NewGuid().ToString('N')
     $source = 'fixture+source'
     function Reply($obj) {
         $res.ContentType = 'application/json'
@@ -40,22 +45,50 @@ $null = $server.AddScript({
         $res = $ctx.Response
         $path = $req.Url.AbsolutePath.Substring('/mock/'.Length)
         $query = $req.QueryString
-        if ($req.Url.Query.Contains($token)) { throw 'Credential in query' }
+        if ($req.Url.Query.Contains($token) -or $req.Url.Query.Contains($otherToken)) { throw 'Credential in query' }
         if ($req.HasEntityBody) { $body = [IO.StreamReader]::new($req.InputStream).ReadToEnd() | ConvertFrom-Json }
         if ($path -eq 'System/Info/Public') { Reply @{ProductName='Jellyfin Server'; Version='mock'; Id='fixture'}; continue }
         if ($path -eq 'Users/AuthenticateByName') {
-            if ($body.Username -ne 'fixture' -or $req.HttpMethod -ne 'POST') { throw 'Unexpected login' }
+            if ($req.HttpMethod -ne 'POST') { throw 'Unexpected login' }
+            if ($body.Username -eq 'second') {
+                Reply @{User=@{Id=$otherUser; Name='Second'}; AccessToken=$otherToken}
+                continue
+            }
+            if ($body.Username -ne 'fixture') { throw 'Unexpected login' }
             Reply @{User=@{Id=$user; Name='Fixture'}; AccessToken=$token}
             continue
         }
-        if ($req.Headers['Authorization'] -notlike "MediaBrowser *Token=`"$token`"*") { throw 'Missing media or API authorization' }
+        $second = $req.Headers['Authorization'] -like "MediaBrowser *Token=`"$otherToken`"*"
+        if (!$second -and $req.Headers['Authorization'] -notlike "MediaBrowser *Token=`"$token`"*") { throw 'Missing media or API authorization' }
         if ($s.Mode -eq 'expired') { $res.StatusCode = 401; $res.Close(); continue }
-        $item = @{Name='Fixture movie';Id=$s.Movie;UserData=@{PlaybackPositionTicks=$s.Position}}
+        $item = @{Name='Fixture movie';Id=$s.Movie;UserData=@{PlaybackPositionTicks=$s.Position}
+                  RunTimeTicks=36000000000L; ImageTags=@{Primary='mock-poster'}}
         switch ($path) {
-            'UserViews' { Reply @{Items=@(@{Id=$library; Name='Movies'; CollectionType='movies'})} }
+            'Users/Me' {
+                $s.Restores++
+                if ($second) { Reply @{Id=$otherUser; Name='Second'} } else { Reply @{Id=$user; Name='Fixture'} }
+            }
+            'UserViews' {
+                Reply @{Items=@(@{Id=$library; Name='Movies'; CollectionType='movies'},
+                                @{Id=$secondLibrary; Name='Archive'; CollectionType='movies'})}
+            }
             'Items' {
-                if ($query['parentId'] -ne $library -or $query['includeItemTypes'] -ne 'Movie') { throw 'Wrong library filter' }
+                if ($query['parentId'] -notin $library,$secondLibrary -or $query['includeItemTypes'] -ne 'Movie') { throw 'Wrong library filter' }
+                $s.Search = $query['searchTerm']
+                $s.Offset = [int]$query['startIndex']
+                if ($query['parentId'] -eq $secondLibrary) {
+                    $s.Library = 'Archive'
+                    Reply @{Items=@($item); TotalRecordCount=41}
+                    break
+                }
+                $s.Library = 'Movies'
                 Reply @{Items=@($item); TotalRecordCount=1}
+            }
+            "Items/$($s.Movie)/Images/Primary" {
+                if ($query['tag'] -ne 'mock-poster') { throw 'Incorrect image tag' }
+                $s.Posters++
+                $res.ContentType = 'image/png'
+                $res.Close($s.Poster, $false)
             }
             "Items/$($s.Movie)" { Reply $item }
             "Items/$($s.Movie)/PlaybackInfo" {
@@ -116,7 +149,7 @@ $null = $server.AddScript({
                 $res.StatusCode = 204
                 $res.Close()
             }
-            'Sessions/Logout' { $res.StatusCode = 204; $res.Close() }
+            'Sessions/Logout' { $s.Logouts++; $res.StatusCode = 204; $res.Close() }
             default { throw 'Unexpected endpoint or followed redirect' }
         }
     }
@@ -130,11 +163,14 @@ function Get-Movie {
     }
 }
 
-function Connect-Mock {
+function Connect-Mock([string]$name = 'fixture', [switch]$temporary) {
     Wait-For 'login' { (Find-Control 'LoginButton').Current.IsEnabled }
     $editor = (Find-Control 'ServerAddress').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern)
     $editor.SetValue($address)
-    (Find-Control 'Username').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue('fixture')
+    (Find-Control 'Username').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue($name)
+    $remember = (Find-Control 'Remember').GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern)
+    if ($remember.Current.ToggleState -ne 'On') { throw 'Remember login should default to checked' }
+    if ($temporary) { $remember.Toggle() }
     if ($editor.Current.Value -ne $address) { throw 'Not pointing to mock' }
     Invoke-Button 'LoginButton'
     Wait-For 'movie library' { Get-Movie }
@@ -149,7 +185,45 @@ try {
     $job = $server.BeginInvoke()
     Start-Client $Exe
     Connect-Mock
+    Wait-For 'authenticated poster' { $state.Posters -gt 0 }
+    Invoke-Button 'SwitchButton'
+    Connect-Mock 'second'
+    Stop-Client
+    Start-Client $Exe
+    Wait-For 'restore most recent account' {
+        $state.Restores -eq 1 -and (Find-Control 'Account').Current.Name -like 'Second*' -and (Get-Movie)
+    }
+    if ($state.Logouts -ne 0) { throw 'Switch or close signed out a remembered account' }
+    Invoke-Button 'LogoutButton'
+    Wait-For 'preserve other account' { (Find-Control 'RestoreButton').Current.IsEnabled }
+    Invoke-Button 'RestoreButton'
+    Wait-For 'restore original account' {
+        $state.Restores -eq 2 -and (Find-Control 'Account').Current.Name -like 'Fixture*' -and (Get-Movie)
+    }
+    Write-Host 'Restored last account and retained first account after sign-out.'
+
+    $window.GetCurrentPattern([Windows.Automation.TransformPattern]::Pattern).Resize(1420, 880)
+    Wait-For 'library sidebar' { Find-Control 'LibraryPicker' }
+    $entries = (Find-Control 'LibraryPicker').FindAll([Windows.Automation.TreeScope]::Descendants,
+        [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty,
+            [Windows.Automation.ControlType]::ListItem))
+    $entries[1].GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    Wait-For 'second library' { $state.Library -eq 'Archive' -and (Find-Control 'NextPage').Current.IsEnabled }
+    $search = (Find-Control 'Search').FindFirst([Windows.Automation.TreeScope]::Descendants,
+        [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty,
+            [Windows.Automation.ControlType]::Edit))
+    $search.SetFocus()
+    $search.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue('film & tv')
+    [ClientKeys]::Press($app.MainWindowHandle, 0x0D)
+    Wait-For 'escaped movie search' { $state.Search -eq 'film & tv' -and (Find-Control 'NextPage').Current.IsEnabled }
+    Invoke-Button 'NextPage'
+    Wait-For 'search pagination' { $state.Search -eq 'film & tv' -and $state.Offset -eq 40 -and (Get-Movie) }
+    $entries[0].GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    Wait-For 'reset search and page' { $state.Library -eq 'Movies' -and !$state.Search -and !$state.Offset -and (Get-Movie) }
+    Write-Host 'Verified libraries, posters, search and pagination.'
     Open-Movie
+    Wait-For 'player' { (Find-Control 'InfoButton').Current.IsEnabled }
+    Invoke-Button 'InfoButton'
     Wait-For 'first playback' {
         $state.Starts -eq 1 -and (Find-Control 'Timeline').Current.IsEnabled -and
             (Find-Control 'Stats').Current.Name -match '[1-9]\d* \u5e27'
@@ -205,16 +279,22 @@ try {
     Wait-For 'expired login' { (Find-Control 'LoginButton').Current.IsEnabled }
     $state.Mode = 'play'
     $state.Position = 0L
-    Connect-Mock
+    if (Find-Control 'RestoreButton') { throw 'Expired account still available' }
+    Connect-Mock -temporary
     Open-Movie
     Wait-For 'playback before close' { $state.Starts -eq 3 }
     Stop-Client
     if ($state.Stops -ne 3) { throw 'Window close did not stop playback exactly once' }
+    if ($state.Logouts -ne 2) { throw 'Temporary login was not signed out' }
+    Start-Client $Exe
+    Wait-For 'no temporary login saved' { (Find-Control 'LoginButton').Current.IsEnabled }
+    if ((Find-Control 'RestoreButton') -or $state.Restores -ne 2) { throw 'Temporary account persisted' }
 } finally {
     $null = $state.ReleaseDelay.Set()
     try { Stop-Client }
     finally {
         $listener.Close()
+        Remove-TestPlacement
         try { if ($job) { $server.EndInvoke($job) } }
         finally { $server.Dispose(); $state.ReleaseDelay.Dispose() }
     }

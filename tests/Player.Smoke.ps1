@@ -18,17 +18,42 @@ function Get-State {
 try {
     Start-Client $Exe -Sample
     Wait-For 'sample' { (Find-Control 'Timeline').Current.IsEnabled }
+    [ClientKeys]::Press($app.MainWindowHandle, 0x49)
+    Wait-For 'player information' { (Find-Control 'Stats').Current.Name -match 'D3D11.*API' }
     $slider = (Find-Control 'Timeline').GetCurrentPattern([Windows.Automation.RangeValuePattern]::Pattern)
     $start = Get-State
     Wait-For 'playback' { (Get-State).Frames -gt $start.Frames -and $slider.Current.Value -gt $start.Seconds }
     Write-Host (Find-Control 'Stats').Current.Name
-    Invoke-Button 'PlayButton'
+    [ClientKeys]::Press($app.MainWindowHandle, 0x20)
     Start-Sleep -Milliseconds 500
     $paused = Get-State
     Start-Sleep -Milliseconds 1200
     $still = Get-State
     if ($paused.Seconds -ne $still.Seconds -or $paused.Frames -ne $still.Frames) { throw 'Pause failed' }
     Write-Host "Paused: $still"
+
+    $volume = (Find-Control 'VolumeSlider').GetCurrentPattern([Windows.Automation.RangeValuePattern]::Pattern)
+    (Find-Control 'Timeline').SetFocus()
+    [ClientKeys]::Press($app.MainWindowHandle, 0x28)
+    Wait-For 'volume down' { (Find-Control 'VolumeLabel').Current.Name -eq '95%' }
+    [ClientKeys]::Press($app.MainWindowHandle, 0x26)
+    Wait-For 'volume up' { (Find-Control 'VolumeLabel').Current.Name -eq '100%' }
+    (Find-Control 'VolumeSlider').SetFocus()
+    foreach ($key in 0x35, 0x69, 0x30, 0x27, 0x25) {
+        $expected = switch ($key) {
+            0x35 { $slider.Current.Maximum * 0.5 }
+            0x69 { $slider.Current.Maximum * 0.9 }
+            0x27 { 10 }
+            default { 0 }
+        }
+        $frames = (Get-State).Frames
+        [ClientKeys]::Press($app.MainWindowHandle, $key)
+        Wait-For "key $key -> $expected" {
+            (Get-State).Frames -gt $frames -and [Math]::Abs($slider.Current.Value - $expected) -lt 0.15
+        }
+        if ($volume.Current.Value -ne 100) { throw 'Focus consumed player shortcut' }
+        Write-Host "Key ${key}: $(Get-State)"
+    }
 
     $slider.SetValue(8.4)
     Wait-For 'paused seek' {
@@ -49,7 +74,9 @@ try {
     }
 
     $before = Get-State
-    $window.GetCurrentPattern([Windows.Automation.TransformPattern]::Pattern).Resize(1250, 770)
+    $transform = $window.GetCurrentPattern([Windows.Automation.TransformPattern]::Pattern)
+    $transform.Resize(1250, 770)
+    $transform.Move(64, 72)
     Wait-For 'resize redraw' { $s = Get-State; $s.Size -ne $before.Size -and $s.Frames -gt $before.Frames }
     $resized = Get-State
     Invoke-Button 'FullScreenButton'
@@ -69,10 +96,25 @@ try {
         Wait-For 'home' { (Find-Control 'SampleButton').Current.IsEnabled -and !(Find-Control 'Timeline') }
         Invoke-Button 'SampleButton'
         Wait-For 'new player' { (Find-Control 'Timeline').Current.IsEnabled }
+        Invoke-Button 'InfoButton'
         $slider = (Find-Control 'Timeline').GetCurrentPattern([Windows.Automation.RangeValuePattern]::Pattern)
-        Wait-For 'new frames' { $slider.Current.Value -gt 0.2 -and (Get-State).Frames -gt 1 }
+        Wait-For 'new frames' { $slider.Current.Value -gt 0.2 -and (Find-Control 'Stats').Current.Name -match 'D3D11.*API' -and (Get-State).Frames -gt 1 }
         Write-Host "Reopened ${i}: $(Get-State)"
     }
+    $bounds = $window.Current.BoundingRectangle
+    Invoke-Button 'FullScreenButton'
+    Wait-For 'fullscreen before close' { $window.Current.BoundingRectangle -ne $bounds }
+    Stop-Client
+    Start-Client $Exe
+    Wait-For 'restored position and size' { $window.Current.BoundingRectangle -eq $bounds }
+    Write-Host "Restored after relaunch: $bounds"
+    $window.GetCurrentPattern([Windows.Automation.WindowPattern]::Pattern).SetWindowVisualState('Maximized')
+    Wait-For 'maximize' { $window.GetCurrentPattern([Windows.Automation.WindowPattern]::Pattern).Current.WindowVisualState -eq 'Maximized' }
+    Stop-Client
+    Start-Client $Exe
+    Wait-For 'maximized relaunch' { $window.GetCurrentPattern([Windows.Automation.WindowPattern]::Pattern).Current.WindowVisualState -eq 'Maximized' }
+    $window.GetCurrentPattern([Windows.Automation.WindowPattern]::Pattern).SetWindowVisualState('Normal')
+    Wait-For 'normal bounds' { $window.Current.BoundingRectangle -eq $bounds }
 }
-finally { Stop-Client }
+finally { Stop-Client; Remove-TestPlacement }
 Write-Host 'Player smoke test passed; process exited normally.'

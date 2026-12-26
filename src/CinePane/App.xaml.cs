@@ -8,6 +8,10 @@ namespace CinePane;
 
 public partial class App : Application
 {
+    // Keep automated UI runs separate from the user's window placement and credential vault.
+    internal static readonly string ProfileSuffix =
+        Guid.TryParse(Environment.GetEnvironmentVariable("CINEPANE_PROFILE"), out var id) ? $".{id:N}" : "";
+
     [STAThread]
     public static void Main() => XamlGeneratedProgram.XamlGeneratedMain();
 

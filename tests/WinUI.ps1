@@ -1,5 +1,30 @@
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, WindowsBase
+$profileId = [guid]::NewGuid().ToString('N')
+
+Add-Type @'
+using System;
+using System.Runtime.InteropServices;
+public static class ClientKeys {
+    [StructLayout(LayoutKind.Sequential)]
+    struct GuiThreadInfo {
+        public int size, flags;
+        public IntPtr active, focus, capture, menu, move, caret;
+        public int left, top, right, bottom;
+    }
+    [DllImport("user32")] static extern uint GetWindowThreadProcessId(IntPtr hwnd, IntPtr process);
+    [DllImport("user32")] static extern bool GetGUIThreadInfo(uint thread, ref GuiThreadInfo info);
+    [DllImport("user32")] static extern bool PostMessage(IntPtr hwnd, uint msg, int key, int data);
+    public static void Press(IntPtr window, int key) {
+        var info = new GuiThreadInfo { size = Marshal.SizeOf(typeof(GuiThreadInfo)) };
+        var thread = GetWindowThreadProcessId(window, IntPtr.Zero);
+        if (thread == 0 || !GetGUIThreadInfo(thread, ref info) || info.focus == IntPtr.Zero ||
+            GetWindowThreadProcessId(info.focus, IntPtr.Zero) != thread ||
+            !PostMessage(info.focus, 0x100, key, 1) || !PostMessage(info.focus, 0x101, key, unchecked((int)0xC0000001)))
+            throw new InvalidOperationException("Cannot send key to the test window.");
+    }
+}
+'@
 
 function Find-Control($id) {
     $condition = [Windows.Automation.PropertyCondition]::new(
@@ -34,9 +59,18 @@ function Start-Client([string]$exe, [switch]$sample) {
     }
     $options = @{ FilePath = (Resolve-Path $exe).Path; PassThru = $true }
     if ($sample) { $options.ArgumentList = '--sample' }
-    $script:app = Start-Process @options
+    $previous = $env:CINEPANE_PROFILE
+    try {
+        $env:CINEPANE_PROFILE = $profileId
+        $script:app = Start-Process @options
+    } finally { $env:CINEPANE_PROFILE = $previous }
     Wait-For 'WinUI window' { $app.Refresh(); $app.MainWindowHandle -ne 0 }
     $script:window = [Windows.Automation.AutomationElement]::FromHandle($app.MainWindowHandle)
+}
+
+function Remove-TestPlacement {
+    $file = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) "CinePane\window.$profileId.json"
+    if (Test-Path -LiteralPath $file) { Remove-Item -LiteralPath $file }
 }
 
 function Stop-Client {

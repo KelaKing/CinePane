@@ -36,6 +36,7 @@ internal sealed unsafe class Player : IDisposable
     internal double Duration { get; private set; }
     internal bool Paused { get; private set; }
     internal bool Muted { get; private set; }
+    internal double Volume { get; private set; } = 100;
     internal bool Loaded { get; private set; }
     internal bool Restarted { get; private set; }
     internal bool Ended { get; private set; }
@@ -76,6 +77,7 @@ internal sealed unsafe class Player : IDisposable
             }
             Observe("pause", Mpv.Format.Flag);
             Observe("mute", Mpv.Format.Flag);
+            Observe("volume", Mpv.Format.Double);
             Observe("time-pos", Mpv.Format.Double);
             Observe("duration", Mpv.Format.Double);
             Observe("hwdec-current", Mpv.Format.String);
@@ -222,6 +224,7 @@ internal sealed unsafe class Player : IDisposable
         {
             case "pause" when p->Format == Mpv.Format.Flag: Paused = *(int*)p->Data != 0; break;
             case "mute" when p->Format == Mpv.Format.Flag: Muted = *(int*)p->Data != 0; break;
+            case "volume" when p->Format == Mpv.Format.Double: Volume = *(double*)p->Data; break;
             case "time-pos" when p->Format == Mpv.Format.Double: Position = *(double*)p->Data; break;
             case "duration" when p->Format == Mpv.Format.Double: Duration = *(double*)p->Data; break;
             case "hwdec-current": Decoder = text switch { null => "等待解码", "no" => "软件解码", _ => text }; break;

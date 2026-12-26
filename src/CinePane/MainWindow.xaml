@@ -14,14 +14,14 @@
                 </LinearGradientBrush>
             </Grid.Background>
             <ContentControl x:Name="HomeControls" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch">
-                <Grid Margin="24,14,24,18" RowSpacing="12" RowDefinitions="Auto,*,Auto" MaxWidth="1040">
-                    <Grid ColumnDefinitions="Auto,*,Auto,Auto" ColumnSpacing="8">
-                        <Image Source="ms-appx:///Assets/CinePane.png" Width="30" Height="30" Margin="0,0,4,0"/>
-                        <TextBlock Grid.Column="1" Text="{x:Bind Title}" FontSize="17" FontWeight="SemiBold"
+                <Grid Margin="18,12,18,14" RowSpacing="12" RowDefinitions="Auto,*,Auto">
+                    <Grid ColumnDefinitions="Auto,*,Auto,Auto" ColumnSpacing="6">
+                        <Image Source="ms-appx:///Assets/CinePane.png" Width="34" Height="34" Margin="0,0,4,0"/>
+                        <TextBlock Grid.Column="1" Text="{x:Bind Title}" FontSize="19" FontWeight="SemiBold"
                                    TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
                         <Button x:Name="SampleButton" Grid.Column="2" Click="OnSample"
-                                Content="播放测试片" Style="{StaticResource OverlayButton}"/>
-                        <Button x:Name="LocalFileButton" Grid.Column="3" Click="OnOpen" CornerRadius="8">
+                                Content="播放测试片" Style="{StaticResource OverlayButton}" Foreground="#BAC1D7"/>
+                        <Button x:Name="LocalFileButton" Grid.Column="3" Click="OnOpen" CornerRadius="8" Padding="12,7">
                             <StackPanel Orientation="Horizontal" Spacing="8">
                                 <FontIcon Glyph="&#xE8E5;" FontSize="14"/>
                                 <TextBlock Text="打开视频"/>
@@ -30,56 +30,107 @@
                     </Grid>
 
                     <ScrollViewer x:Name="LoginView" Grid.Row="1" VerticalScrollBarVisibility="Auto">
-                        <StackPanel MaxWidth="410" VerticalAlignment="Center" Spacing="12" Margin="0,6">
+                        <StackPanel MaxWidth="430" VerticalAlignment="Center" Spacing="12" Margin="0,6">
                             <TextBlock Text="连接到 Jellyfin" FontWeight="SemiBold" FontSize="26" Margin="0,0,0,4"/>
+                            <Grid x:Name="SavedPanel" ColumnDefinitions="*,Auto,Auto" ColumnSpacing="6"
+                                  Background="#15FFFFFF" CornerRadius="12" Padding="10" Visibility="Collapsed">
+                                <ComboBox x:Name="AccountPicker" AutomationProperties.Name="已保存的账号"
+                                          HorizontalAlignment="Stretch" MaxDropDownHeight="260"/>
+                                <Button x:Name="RestoreButton" Grid.Column="1" Content="登录" Click="OnRestore"/>
+                                <Button Grid.Column="2" x:Name="ForgetButton" Click="OnForget"
+                                        AutomationProperties.Name="移除所选账号" ToolTipService.ToolTip="从此设备移除所选账号">
+                                    <FontIcon Glyph="&#xE74D;" FontSize="14"/>
+                                </Button>
+                            </Grid>
                             <TextBox x:Name="ServerAddress" Header="服务器地址" Text="http://localhost:8096"
                                      PlaceholderText="https://example.org/jellyfin" InputScope="Url"/>
                             <Grid ColumnDefinitions="*,*" ColumnSpacing="12">
                                 <TextBox x:Name="Username" Header="用户名" IsSpellCheckEnabled="False"/>
                                 <PasswordBox x:Name="Password" Grid.Column="1" Header="密码" KeyDown="OnPasswordKey"/>
                             </Grid>
-                            <CheckBox x:Name="Remember" Content="在此设备上记住登录"
+                            <CheckBox x:Name="Remember" IsChecked="True" Content="记住此账号，下次启动时自动登录"
                                       ToolTipService.ToolTip="仅将登录令牌保存在 Windows 凭据保管箱，不保存密码。"/>
-                            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
-                                <Button x:Name="LoginButton" Content="连接并登录" Click="OnLogin" Height="38"
-                                        HorizontalAlignment="Stretch" Style="{StaticResource AccentButtonStyle}"/>
-                                <Button x:Name="RestoreButton" Grid.Column="1" Content="使用已保存的登录"
-                                        Click="OnRestore" Height="38"/>
-                            </Grid>
+                            <Button x:Name="LoginButton" Content="连接并登录" Click="OnLogin" Height="40" CornerRadius="8"
+                                    HorizontalAlignment="Stretch" Style="{StaticResource AccentButtonStyle}"/>
                         </StackPanel>
                     </ScrollViewer>
 
-                    <Grid x:Name="LibraryView" Grid.Row="1" Visibility="Collapsed" RowDefinitions="Auto,*,Auto" RowSpacing="10">
-                        <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8">
-                            <ComboBox x:Name="LibraryPicker" AutomationProperties.Name="媒体库" MaxWidth="380"
-                                      HorizontalAlignment="Stretch" SelectionChanged="OnLibraryChanged"/>
-                            <Button Grid.Column="1" x:Name="RefreshButton" Content="刷新" Click="OnRefresh"/>
-                            <Button Grid.Column="2" x:Name="LogoutButton" Content="退出登录" Click="OnLogout"/>
-                        </Grid>
-                        <Grid Grid.Row="1" Background="#26000000" CornerRadius="10" Padding="4">
-                            <ListView x:Name="Movies" AutomationProperties.Name="电影" SelectionMode="None"
-                                      IsItemClickEnabled="True" ItemClick="OnMovie">
+                    <Grid x:Name="LibraryView" Grid.Row="1" Visibility="Collapsed" RowDefinitions="*,Auto"
+                          ColumnDefinitions="Auto,*" RowSpacing="10">
+                        <Grid x:Name="Sidebar" RowDefinitions="Auto,*" Width="176" Margin="0,0,16,0" RowSpacing="14"
+                              Background="#40090B15" CornerRadius="14" Padding="8,16,8,8">
+                            <TextBlock Text="媒体库" Foreground="#BAC1D7" Margin="12,0" FontWeight="SemiBold"/>
+                            <ListView x:Name="LibraryPicker" Grid.Row="1" AutomationProperties.Name="媒体库"
+                                      SelectionChanged="OnLibraryChanged" SingleSelectionFollowsFocus="False">
                                 <ListView.ItemTemplate>
                                     <DataTemplate x:DataType="media:MediaItem">
-                                        <Grid ColumnDefinitions="Auto,*" ColumnSpacing="16" Padding="6,9">
-                                            <FontIcon Glyph="&#xE768;" FontSize="16" Foreground="#FFBA89"/>
-                                            <StackPanel Grid.Column="1" Spacing="3">
-                                                <TextBlock Text="{x:Bind Name}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
-                                                <TextBlock Text="{x:Bind Description}" Foreground="#BAC1D7" FontSize="12"/>
-                                            </StackPanel>
+                                        <Grid ColumnDefinitions="Auto,*" ColumnSpacing="10" Padding="0,8">
+                                            <FontIcon Glyph="&#xE8B2;" FontSize="16" Foreground="#FFBA89"/>
+                                            <TextBlock Grid.Column="1" Text="{x:Bind Name}" TextTrimming="CharacterEllipsis"/>
                                         </Grid>
                                     </DataTemplate>
                                 </ListView.ItemTemplate>
                             </ListView>
-                            <TextBlock x:Name="EmptyState" VerticalAlignment="Center" HorizontalAlignment="Center"
-                                       TextWrapping="Wrap" IsHitTestVisible="False" Margin="12" Foreground="#BAC1D7"/>
                         </Grid>
-                        <Grid Grid.Row="2" ColumnDefinitions="*,Auto,Auto,Auto" ColumnSpacing="10">
+                        <Grid Grid.Column="1" RowDefinitions="Auto,*,Auto" RowSpacing="10">
+                            <Grid ColumnDefinitions="*,*,Auto" ColumnSpacing="8">
+                                <TextBlock x:Name="LibraryTitle" FontSize="23" FontWeight="SemiBold"
+                                           VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                                <ComboBox x:Name="CompactPicker" AutomationProperties.Name="选择媒体库"
+                                          HorizontalAlignment="Stretch" Visibility="Collapsed" SelectionChanged="OnLibraryChanged"/>
+                                <AutoSuggestBox x:Name="Search" Grid.Column="1" QueryIcon="Find" PlaceholderText="搜索电影"
+                                                QuerySubmitted="OnSearch" TextChanged="OnSearchChanged"/>
+                                <Button Grid.Column="2" x:Name="RefreshButton" Click="OnRefresh"
+                                        AutomationProperties.Name="刷新" ToolTipService.ToolTip="刷新媒体库">
+                                    <FontIcon Glyph="&#xE72C;" FontSize="15"/>
+                                </Button>
+                            </Grid>
+                            <Grid Grid.Row="1">
+                                <GridView x:Name="Movies" AutomationProperties.Name="电影" SelectionMode="None"
+                                          IsItemClickEnabled="True" ItemClick="OnMovie" Padding="0,0,12,0">
+                                    <GridView.ItemTemplate>
+                                        <DataTemplate x:DataType="media:MediaItem">
+                                            <StackPanel Width="148" Spacing="4" Margin="5,5,5,10">
+                                                <Grid Height="222" Background="#2C3046" CornerRadius="10" Margin="0,0,0,4">
+                                                    <FontIcon Glyph="&#xE8B2;" FontSize="36" Foreground="#71809E"/>
+                                                    <Image Stretch="UniformToFill" DataContextChanged="OnPosterChanged"/>
+                                                    <Border VerticalAlignment="Bottom" Height="58">
+                                                        <Border.Background>
+                                                            <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                                                                <GradientStop Color="#00080B15"/>
+                                                                <GradientStop Color="#E6080B15" Offset="1"/>
+                                                            </LinearGradientBrush>
+                                                        </Border.Background>
+                                                    </Border>
+                                                    <TextBlock Text="{x:Bind Resume}" FontSize="12" Margin="9,0,0,10"
+                                                               VerticalAlignment="Bottom"/>
+                                                    <ProgressBar Value="{x:Bind Progress}" VerticalAlignment="Bottom"
+                                                                 Foreground="#FFBA89" Background="Transparent"/>
+                                                </Grid>
+                                                <TextBlock Text="{x:Bind Name}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"
+                                                           ToolTipService.ToolTip="{x:Bind Name}"/>
+                                                <TextBlock Text="{x:Bind Description}" Foreground="#BAC1D7" FontSize="12"
+                                                           TextTrimming="CharacterEllipsis"/>
+                                            </StackPanel>
+                                        </DataTemplate>
+                                    </GridView.ItemTemplate>
+                                </GridView>
+                                <TextBlock x:Name="EmptyState" VerticalAlignment="Center" HorizontalAlignment="Center"
+                                           TextWrapping="Wrap" IsHitTestVisible="False" Margin="12" Foreground="#BAC1D7"/>
+                            </Grid>
+                            <Grid Grid.Row="2" ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8">
+                                <TextBlock x:Name="PageLabel" VerticalAlignment="Center" Foreground="#BAC1D7"/>
+                                <Button x:Name="PreviousPage" Grid.Column="1" Content="上一页" Click="OnPrevious" IsEnabled="False"/>
+                                <Button x:Name="NextPage" Grid.Column="2" Content="下一页" Click="OnNext" IsEnabled="False"/>
+                            </Grid>
+                        </Grid>
+                        <Grid Grid.Row="1" Grid.ColumnSpan="2" ColumnDefinitions="*,Auto,Auto" ColumnSpacing="6"
+                              BorderBrush="#20FFFFFF" BorderThickness="0,1,0,0" Padding="0,8,0,0">
                             <TextBlock x:Name="Account" Foreground="#BAC1D7" VerticalAlignment="Center"
                                        TextTrimming="CharacterEllipsis"/>
-                            <Button x:Name="PreviousPage" Grid.Column="1" Content="上一页" Click="OnPrevious" IsEnabled="False"/>
-                            <TextBlock x:Name="PageLabel" Grid.Column="2" VerticalAlignment="Center"/>
-                            <Button x:Name="NextPage" Grid.Column="3" Content="下一页" Click="OnNext" IsEnabled="False"/>
+                            <Button Grid.Column="1" x:Name="SwitchButton" Content="切换 / 添加账号" Click="OnSwitch"/>
+                            <Button Grid.Column="2" x:Name="LogoutButton" Content="退出登录" Click="OnLogout"
+                                    Style="{StaticResource OverlayButton}"/>
                         </Grid>
                     </Grid>
                     <TextBlock x:Name="Status" Grid.Row="2" Foreground="#FFBA89" TextWrapping="Wrap"

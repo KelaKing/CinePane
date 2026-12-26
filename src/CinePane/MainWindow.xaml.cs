@@ -9,9 +9,10 @@ using CinePane.Jellyfin;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media.Imaging;
 using Microsoft.Windows.Storage.Pickers;
-using Windows.Graphics;
 using Windows.System;
 
 namespace CinePane;
@@ -22,7 +23,11 @@ public sealed partial class MainWindow : Window
     private JellyfinClient? client;
     private MediaItem[] libraries = [];
     private int offset;
-    private bool remembered;
+    private SavedAccount[] accounts = [];
+    private string? accountKey;
+    private string search = "";
+    private readonly SemaphoreSlim posterSlots = new(4);
+    private CancellationTokenSource? posters;
     private CancellationTokenSource? pending;
     private Task operation = Task.CompletedTask;
     private bool closing, navigating, picking;
@@ -31,19 +36,33 @@ public sealed partial class MainWindow : Window
     {
         InitializeComponent();
         AppWindow.SetIcon(Path.Combine(AppContext.BaseDirectory, "Assets", "CinePane.ico"));
-        AppWindow.ResizeClient(new SizeInt32(1088, 612));
+        if (!File.Exists(Path.Combine(AppContext.BaseDirectory, "Assets", "Lagoon.mkv")))
+            SampleButton.Visibility = Visibility.Collapsed;
         AppWindow.Closing += OnClosing;
+        WindowPlacement.Restore(this);
     }
 
     private async void OnLoaded(object sender, RoutedEventArgs e)
     {
         Root.Loaded -= OnLoaded;
         if (Array.IndexOf(Environment.GetCommandLineArgs(), "--sample") >= 0)
+        {
             await NavigateAsync(new PlayerPage(AppWindow));
+            return;
+        }
+        try
+        {
+            RefreshAccounts();
+            if (accounts.Length != 0) await LoginAsync(accounts[0]);
+        }
+        catch (JellyfinException ex) { ShowError(ex.Message); }
     }
 
     private void OnSizeChanged(object sender, SizeChangedEventArgs e)
     {
+        bool narrow = e.NewSize.Width < 720;
+        Sidebar.Visibility = LibraryTitle.Visibility = narrow ? Visibility.Collapsed : Visibility.Visible;
+        CompactPicker.Visibility = narrow ? Visibility.Visible : Visibility.Collapsed;
         if (AppWindow.Presenter is not OverlappedPresenter presenter || Root.XamlRoot == null) return;
         double scale = Root.XamlRoot.RasterizationScale;
         presenter.PreferredMinimumWidth = (int)Math.Ceiling(450 * scale);
@@ -87,7 +106,7 @@ public sealed partial class MainWindow : Window
         string message = error.Message;
         if (error.Expired && client != null)
         {
-            try { ClearLogin(); }
+            try { ClearLogin(forget: true); }
             catch (JellyfinException removalError) { message += " " + removalError.Message; }
         }
         ShowError(message);
@@ -97,69 +116,114 @@ public sealed partial class MainWindow : Window
     {
         if (e.Key != VirtualKey.Enter) return;
         e.Handled = true;
-        await LoginAsync(false);
+        await LoginAsync();
     }
 
-    private async void OnLogin(object sender, RoutedEventArgs e) => await LoginAsync(false);
-    private async void OnRestore(object sender, RoutedEventArgs e) => await LoginAsync(true);
+    private void RefreshAccounts()
+    {
+        SavedPanel.Visibility = Visibility.Collapsed;
+        accounts = LoginVault.LoadAll();
+        AccountPicker.ItemsSource = accounts.Select(a => a.Label).ToArray();
+        if (accounts.Length == 0) return;
+        AccountPicker.SelectedIndex = 0;
+        SavedPanel.Visibility = Visibility.Visible;
+    }
 
-    private Task LoginAsync(bool restore) => RunAsync("正在连接 Jellyfin…", async ct =>
+    private async void OnLogin(object sender, RoutedEventArgs e) => await LoginAsync();
+
+    private async void OnRestore(object sender, RoutedEventArgs e)
+    {
+        if (AccountPicker.SelectedIndex >= 0) await LoginAsync(accounts[AccountPicker.SelectedIndex]);
+    }
+
+    private void OnForget(object sender, RoutedEventArgs e)
+    {
+        if (AccountPicker.SelectedIndex < 0) return;
+        try
+        {
+            LoginVault.Remove(accounts[AccountPicker.SelectedIndex].Key);
+            RefreshAccounts();
+            Status.Visibility = Visibility.Collapsed;
+        }
+        catch (JellyfinException ex) { ShowError(ex.Message); }
+    }
+
+    private Task LoginAsync(SavedAccount? account = null) => RunAsync("正在连接 Jellyfin…", async ct =>
     {
         string password = Password.Password;
         Password.Password = "";
-        if (!restore && string.IsNullOrWhiteSpace(Username.Text)) throw new JellyfinException("请输入用户名。");
-        var saved = restore ? LoginVault.Load() : null;
+        var saved = account?.Login;
+        if (account != null && saved == null) throw new JellyfinException("保存的登录无效，请移除后重新登录。");
+        if (saved == null && string.IsNullOrWhiteSpace(Username.Text)) throw new JellyfinException("请输入用户名。");
         var connection = new JellyfinClient(saved?.Server ?? ServerAddress.Text, saved?.DeviceId);
         try
         {
             var login = await connection.SignInAsync(Username.Text.Trim(), password, saved, ct);
             ct.ThrowIfCancellationRequested();
-            if (!restore && Remember.IsChecked == true) LoginVault.Save(login);
-            remembered = restore || Remember.IsChecked == true;
+            if (account != null || Remember.IsChecked == true)
+            {
+                string key = account?.Key ?? accounts.FirstOrDefault(a => a.Login?.Server == login.Server &&
+                    a.Login.ServerId == login.ServerId && a.Login.UserId == login.UserId)?.Key ?? Guid.NewGuid().ToString("N");
+                LoginVault.Save(key, login);
+                accountKey = key;
+            }
             client = connection;
             ServerAddress.Text = login.Server;
         }
-        catch (JellyfinException ex) when (restore && ex.Expired)
+        catch (JellyfinException ex) when (account != null && ex.Expired)
         {
-            LoginVault.Remove();
+            LoginVault.Remove(account.Key);
+            RefreshAccounts();
             throw;
         }
         finally
         {
             if (client != connection) connection.Dispose();
         }
-        Account.Text = $"{client.UserName}  ·  Jellyfin {client.Version}";
+        accounts = [];
+        Account.Text = $"{client.UserName}  ·  {new Uri(ServerAddress.Text).Authority}  ·  Jellyfin {client.Version}";
         LoginView.Visibility = Visibility.Collapsed;
         LibraryView.Visibility = Visibility.Visible;
         await LoadLibrariesAsync(ct);
     });
 
-    private async void OnLogout(object sender, RoutedEventArgs e) =>
-        await RunAsync("正在退出登录…", async ct =>
-        {
-            try { await client!.LogoutAsync(ct); }
-            finally { ClearLogin(); }
-        });
+    private async void OnSwitch(object sender, RoutedEventArgs e) => await DisconnectAsync(forget: false);
+    private async void OnLogout(object sender, RoutedEventArgs e) => await DisconnectAsync(forget: true);
 
-    private void ClearLogin()
+    private Task DisconnectAsync(bool forget) => RunAsync("正在断开连接…", async ct =>
     {
+        try
+        {
+            if (forget || accountKey == null) await client!.LogoutAsync(ct);
+        }
+        finally { ClearLogin(forget); }
+    });
+
+    private void ClearLogin(bool forget)
+    {
+        StopPosters();
         client?.Dispose();
         client = null;
+        var key = accountKey;
+        accountKey = null;
         libraries = [];
-        LibraryPicker.ItemsSource = Movies.ItemsSource = null;
-        Account.Text = Username.Text = "";
+        LibraryPicker.ItemsSource = CompactPicker.ItemsSource = Movies.ItemsSource = null;
+        Account.Text = Username.Text = search = Search.Text = "";
+        LibraryTitle.Text = PageLabel.Text = EmptyState.Text = "";
+        PreviousPage.IsEnabled = NextPage.IsEnabled = false;
+        Remember.IsChecked = true;
         LoginView.Visibility = Visibility.Visible;
         LibraryView.Visibility = Visibility.Collapsed;
-        if (!remembered) return;
-        remembered = false;
-        LoginVault.Remove();
+        if (forget && key != null) LoginVault.Remove(key);
+        RefreshAccounts();
     }
 
     private async Task LoadLibrariesAsync(CancellationToken ct)
     {
         libraries = await client!.GetLibrariesAsync(ct);
-        LibraryPicker.ItemsSource = libraries.Select(library => library.Name).ToArray();
-        LibraryPicker.SelectedIndex = libraries.Length == 0 ? -1 : 0;
+        LibraryPicker.ItemsSource = libraries;
+        CompactPicker.ItemsSource = libraries.Select(library => library.Name).ToArray();
+        LibraryPicker.SelectedIndex = CompactPicker.SelectedIndex = libraries.Length == 0 ? -1 : 0;
         await LoadMoviesAsync(0, ct);
     }
 
@@ -167,25 +231,85 @@ public sealed partial class MainWindow : Window
     {
         int index = LibraryPicker.SelectedIndex;
         offset = start;
+        StopPosters();
         Movies.ItemsSource = null;
+        LibraryTitle.Text = index < 0 ? "电影" : libraries[index].Name;
         PageLabel.Text = "";
         PreviousPage.IsEnabled = NextPage.IsEnabled = false;
         EmptyState.Text = index < 0 ? "没有可访问的媒体库。" : "点击刷新，重新载入电影。";
         if (index < 0) return;
-        var page = await client!.GetMoviesAsync(libraries[index], start, ct);
+        var page = await client!.GetMoviesAsync(libraries[index], start, search, ct);
+        ct.ThrowIfCancellationRequested();
+        posters = new CancellationTokenSource();
         Movies.ItemsSource = page.Items;
-        EmptyState.Text = page.Items.Length == 0 ? "此媒体库中没有可显示的电影。" : "";
+        EmptyState.Text = page.Items.Length > 0 ? "" : search.Length > 0 ? "没有找到匹配的电影。" : "此媒体库中没有可显示的电影。";
         PreviousPage.IsEnabled = offset > 0;
         NextPage.IsEnabled = offset + page.Items.Length < page.TotalRecordCount;
         if (page.Items.Length != 0)
-            PageLabel.Text = $"{offset + 1}–{offset + page.Items.Length} / {page.TotalRecordCount}";
+            PageLabel.Text = $"电影   {offset + 1}–{offset + page.Items.Length} / {page.TotalRecordCount}";
+    }
+
+    private void StopPosters()
+    {
+        posters?.Cancel();
+        posters?.Dispose();
+        posters = null;
+    }
+
+    private async void OnPosterChanged(FrameworkElement sender, DataContextChangedEventArgs args)
+    {
+        var image = (Image)sender;
+        image.Source = null;
+        if (args.NewValue is not MediaItem movie || movie.ImageTags?.Primary is not { Length: > 0 } tag ||
+            client is not { } connection || posters == null) return;
+        var ct = posters.Token;
+        try
+        {
+            await posterSlots.WaitAsync(ct);
+            try
+            {
+                if (!ReferenceEquals(image.DataContext, movie)) return;
+                var bytes = await connection.GetPosterAsync(movie.Id, tag, ct);
+                ct.ThrowIfCancellationRequested();
+                using var stream = new MemoryStream(bytes).AsRandomAccessStream();
+                var bitmap = new BitmapImage { DecodePixelWidth = 320 };
+                await bitmap.SetSourceAsync(stream);
+                if (!ct.IsCancellationRequested && ReferenceEquals(image.DataContext, movie)) image.Source = bitmap;
+            }
+            finally { posterSlots.Release(); }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+        catch (Exception ex) when (ex is IOException or COMException or ArgumentException)
+        {
+            Trace.TraceWarning($"无法载入海报：{ex.Message}");
+        }
     }
 
     private async void OnLibraryChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (LibraryPicker.SelectedIndex >= 0 && client != null)
-            await RunAsync("正在读取电影…", ct => LoadMoviesAsync(0, ct));
+        int index = ((Selector)sender).SelectedIndex;
+        if (index < 0 || client == null) return;
+        await RunAsync("正在读取电影…", ct =>
+        {
+            LibraryPicker.SelectedIndex = CompactPicker.SelectedIndex = index;
+            search = Search.Text = "";
+            return LoadMoviesAsync(0, ct);
+        });
     }
+
+    private async void OnSearch(AutoSuggestBox sender, AutoSuggestBoxQuerySubmittedEventArgs args) =>
+        await SearchAsync(args.QueryText.Trim());
+
+    private async void OnSearchChanged(AutoSuggestBox sender, AutoSuggestBoxTextChangedEventArgs args)
+    {
+        if (sender.Text.Length == 0 && search.Length > 0 && client != null) await SearchAsync("");
+    }
+
+    private Task SearchAsync(string query) => RunAsync("正在搜索电影…", ct =>
+    {
+        search = query;
+        return LoadMoviesAsync(0, ct);
+    });
 
     private async void OnRefresh(object sender, RoutedEventArgs e) =>
         await RunAsync("正在刷新媒体库…", ct => libraries.Length == 0 ? LoadLibrariesAsync(ct) : LoadMoviesAsync(offset, ct));
@@ -291,11 +415,13 @@ public sealed partial class MainWindow : Window
         closing = true;
         Root.IsHitTestVisible = false;
         pending?.Cancel();
+        StopPosters();
         await Task.Yield();
         await operation;
         if (current != null) await current.StopAsync();
+        WindowPlacement.Save(this);
         if (current?.Failure is { } failure) Trace.TraceWarning(failure.Message);
-        if (client != null && !remembered)
+        if (client != null && accountKey == null)
         {
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(2));
             try { await client.LogoutAsync(deadline.Token); }

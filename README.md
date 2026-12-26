@@ -26,6 +26,23 @@ libmpv-2.dll                              cd99c0f06abd0090a4d216f24755aefa2d7cc5
 
 Native binaries are not committed to the repository. Before publishing, independently review the licenses for the [mpv, FFmpeg, and dependency binaries](https://github.com/mpv-player/mpv/blob/master/Copyright) you use.
 
+## Window and playback controls
+
+On first launch the window is sized for the display's scaling and work area. CinePane saves the normal position, size and maximized state to `%LOCALAPPDATA%\CinePane\window.json` on close. Closing in fullscreen restores the underlying window on the next launch.
+
+While playing, controls hide after three seconds of inactivity. Move the pointer or press a shortcut to show them. Double-click the video to toggle fullscreen.
+
+| Keys | Action |
+| --- | --- |
+| Space / K | Play or pause |
+| Left / Right | Seek back or forward 10 seconds |
+| Up / Down | Raise or lower volume by 5 percentage points |
+| 0–9 (number row or numeric keypad with Num Lock) | Jump to 0%–90% of the video |
+| M / C | Toggle mute / cycle subtitle tracks |
+| I | Show or hide playback diagnostics and shortcuts |
+| F / F11 | Toggle fullscreen |
+| Esc | Exit fullscreen, then return to the library |
+
 ## Offline regression
 
 `Lagoon.mkv` is not committed to Git. The application can still build and play videos selected by the user without it. To use “Play Test Video” and run the player regression, prepare a compatible test video and place it at `src\CinePane\Assets\Lagoon.mkv`, then rebuild. The test video must be longer than 10 seconds and contain Chinese and English subtitle tracks to satisfy the player regression below. Select “Play Test Video,” or use the first command below to open the test video directly. The second command launches and verifies its own process through UI Automation in an interactive Windows desktop; complete the Release build above first.
@@ -35,15 +52,15 @@ dotnet run --project .\src\CinePane -c Release --no-build -- --sample
 powershell.exe -NoProfile -STA -ExecutionPolicy RemoteSigned -File .\tests\Player.Smoke.ps1
 ```
 
-Only the test video loops playback. Press K to pause, seek to approximately 8 seconds, press C to switch subtitles, and press M to mute. While paused, resize the window, press F11 to enter fullscreen, press Esc to exit fullscreen, and press Esc again to go back. You can also select a local file with “Open Video.” When navigating back or closing, the application first unbinds the swap chain and then releases the rendering thread and libmpv in the background.
+Only the test video loops playback. You can also select a local file with “Open Video.” When navigating back or closing, the application first unbinds the swap chain and then releases the rendering thread and libmpv in the background. The smoke tests use an isolated profile so they do not use your saved login or window settings.
 
-The `d3d11va` value in the upper-left corner represents hardware-decoding usage; D3D11 is the rendering backend. Submitted frame counts include redraws and do not prove that there were zero dropped frames. The fullscreen display dimensions are not the source resolution.
+In playback diagnostics (I), `d3d11va` represents hardware-decoding usage; D3D11 is the rendering backend. Submitted frame counts include redraws and do not prove that there were zero dropped frames. The fullscreen display dimensions are not the source resolution.
 
 ## Jellyfin movie direct play
 
 1. Enter the server root address (default: `http://localhost:8096`; for a reverse proxy, use `https://example.org/jellyfin`). Do not paste a Web page URL or access token. Non-loopback addresses require HTTPS. Sign in within the app; do not send your password through chat or a command line.
-2. Optionally select “Remember login on this device.” Windows Credential Manager stores one login token set, the server address and identifier, and the device identifier, but not the password. When you select “Use saved login,” the app first verifies the original server. Signing out clears the saved login. A temporary login attempts to sign out from the server when the window closes.
-3. Select a media library and click a movie to play it. The app currently lists movies only, with 40 movies per page. Before playback, it refreshes the server's playback position, submits a `DeviceProfile`, and checks `PlaybackInfo`. This implementation accepts only ordinary files approved for Direct Play and resolvable HTTP byte streams. It does not treat server paths as local files and does not support remuxing, transcoding, live TV, or external subtitles.
+2. Remembering the account is **on by default**. Windows Credential Manager stores a separate token, server, device and user information, and last-use time per saved account, not the password. At startup CinePane verifies the original server and restores the most recently used saved account. Use **切换 / 添加账号** to select a saved login or add another account, including on a different server. **退出登录** signs out and removes only the current account. The trash button removes the selected login from this device. Uncheck remember for a temporary login; the app attempts to sign it out on switch or close.
+3. Select a library in the sidebar (a dropdown in narrow windows), search by title with Enter, or browse the poster grid. Cards show available resume progress. Clearing the search or changing libraries resets the page. The app lists movies only, 40 per page. Click a movie to play it. Before playback, the app refreshes the server's playback position, submits a `DeviceProfile`, and checks `PlaybackInfo`. This implementation accepts only ordinary files approved for Direct Play and resolvable HTTP byte streams. It does not treat server paths as local files and does not support remuxing, transcoding, live TV, or external subtitles.
 4. Play a full-length movie for a few seconds at a position where the server allows progress recording, return to the media library, verify the position in Jellyfin Web, and then open the same movie again. You can also verify the playback method in the server console. Resume thresholds and the server's determination of whether the end of a movie was watched are controlled by the Jellyfin server.
 
 The API integration was checked against the public OpenAPI specification for local Jellyfin 12.4.0. The [official C# SDK](https://github.com/jellyfin/jellyfin-sdk-csharp) was evaluated, but the app currently needs only a small set of REST endpoints and cancellable Range reads, so it uses `HttpClient` with typed responses and a shared authentication and redirect-disallowing policy. libmpv receives bytes through a read-only stream callback and does not receive tokens, server paths, or credential-bearing URLs. Network reads do not run on the UI or D3D11 rendering thread.
@@ -56,7 +73,7 @@ Start, progress, and stop events for the same session are sent in sequence. Regu
 powershell.exe -NoProfile -STA -ExecutionPolicy RemoteSigned -File .\tests\Jellyfin.Smoke.ps1
 ```
 
-This script temporarily mocks Jellyfin on a random loopback port, then drives the real WinUI and libmpv code to verify subpaths, authentication, Range requests, resume and stop ordering, and behavior for unsupported Direct Play, redirects, interrupted streams, expiration, and cancellation. By default, it downloads the configured public test media. Use `-Media` and `-SeekTo` to specify a local source file and seek position. **A successful mock run does not prove that a real server saved playback progress.**
+This script temporarily mocks Jellyfin on a random loopback port, then drives the real WinUI and libmpv code to verify subpaths, multi-account restore, temporary sign-in, authenticated posters, search, pagination, Range requests, resume and stop ordering, and behavior for unsupported Direct Play, redirects, interrupted streams, expiration, and cancellation. By default, it downloads the configured public test media. Use `-Media` and `-SeekTo` to specify a local source file and seek position. **A successful mock run does not prove that a real server saved playback progress.**
 
 The script reads [TestMedia.json](tests/TestMedia.json). On the first run, it downloads approximately 15 seconds of test media and caches it in the ignored `tests/.cache` directory; it validates the cached file with the configured SHA-256 hash before each use. Pass `-Media` to use a local file, or pass `-Config` to provide alternate URLs, file names, and SHA-256 hashes. The source media must be longer than 10 seconds and longer than the requested `-SeekTo` position. The downloaded source is for mock API regression only. It does not contain the subtitle tracks required by the player subtitle regression and cannot replace `Lagoon.mkv`.
 
