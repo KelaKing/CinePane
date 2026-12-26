@@ -14,6 +14,7 @@ using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media.Imaging;
 using Microsoft.Windows.Storage.Pickers;
 using Windows.System;
+using Windows.UI;
 
 namespace CinePane;
 
@@ -36,10 +37,22 @@ public sealed partial class MainWindow : Window
     {
         InitializeComponent();
         AppWindow.SetIcon(Path.Combine(AppContext.BaseDirectory, "Assets", "CinePane.ico"));
-        if (!File.Exists(Path.Combine(AppContext.BaseDirectory, "Assets", "Lagoon.mkv")))
-            SampleButton.Visibility = Visibility.Collapsed;
+        ConfigureTitleBar();
         AppWindow.Closing += OnClosing;
         WindowPlacement.Restore(this);
+    }
+
+    private void ConfigureTitleBar()
+    {
+        var titleBar = AppWindow.TitleBar;
+        var background = Color.FromArgb(255, 16, 18, 30);
+
+        titleBar.ExtendsContentIntoTitleBar = true;
+        titleBar.IconShowOptions = IconShowOptions.HideIconAndSystemMenu;
+        titleBar.BackgroundColor = background;
+        titleBar.InactiveBackgroundColor = background;
+        titleBar.ButtonBackgroundColor = background;
+        titleBar.ButtonInactiveBackgroundColor = background;
     }
 
     private async void OnLoaded(object sender, RoutedEventArgs e)
@@ -331,8 +344,6 @@ public sealed partial class MainWindow : Window
             }
             await NavigateAsync(new PlayerPage(AppWindow, remote: session));
         });
-
-    private async void OnSample(object sender, RoutedEventArgs e) => await NavigateAsync(new PlayerPage(AppWindow));
 
     private async void OnOpen(object sender, RoutedEventArgs e)
     {
