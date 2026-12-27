@@ -144,7 +144,8 @@
                             </Grid>
                             <Grid Grid.Row="1">
                                 <GridView x:Name="Movies" AutomationProperties.Name="电影" SelectionMode="None"
-                                          IsItemClickEnabled="True" ItemClick="OnMovie" SizeChanged="OnMoviesSizeChanged"
+                                          IsItemClickEnabled="True" ItemClick="OnMovie" Loaded="OnMoviesLoaded"
+                                          SizeChanged="OnMoviesSizeChanged"
                                           Padding="0,0,12,0" ScrollViewer.HorizontalScrollMode="Disabled"
                                           ScrollViewer.HorizontalScrollBarVisibility="Disabled"
                                           ScrollViewer.VerticalScrollBarVisibility="Auto">
@@ -211,12 +212,10 @@
                                                TextWrapping="Wrap" Foreground="{StaticResource HomeMutedBrush}"/>
                                 </StackPanel>
                             </Grid>
-                            <Grid Grid.Row="2" ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8"
+                            <Grid Grid.Row="2"
                                   BorderBrush="{StaticResource HomeBorderBrush}" BorderThickness="0,1,0,0" Padding="0,12,0,0">
                                 <TextBlock x:Name="PageLabel" VerticalAlignment="Center" Foreground="{StaticResource HomeMutedBrush}"
                                            FontSize="12" TextTrimming="CharacterEllipsis"/>
-                                <Button x:Name="PreviousPage" Grid.Column="1" Content="上一页" Click="OnPrevious" IsEnabled="False"/>
-                                <Button x:Name="NextPage" Grid.Column="2" Content="下一页" Click="OnNext" IsEnabled="False"/>
                             </Grid>
                         </Grid>
                     </Grid>

@@ -1,4 +1,5 @@
 using System;
+using System.Collections.ObjectModel;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
@@ -12,6 +13,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
 using Windows.Graphics;
 using Windows.System;
@@ -24,7 +26,12 @@ public sealed partial class MainWindow : Window
     private PlayerPage? current;
     private JellyfinClient? client;
     private MediaItem[] libraries = [];
-    private int offset;
+    private readonly ObservableCollection<MediaItem> movies = [];
+    private int totalMovies;
+    private ScrollViewer? movieScroll;
+    private CancellationTokenSource? loadingMore;
+    private Task moreOperation = Task.CompletedTask;
+    private string? playingMovieId;
     private SavedAccount[] accounts = [];
     private string? accountKey;
     private string search = "";
@@ -32,7 +39,7 @@ public sealed partial class MainWindow : Window
     private CancellationTokenSource? posters;
     private CancellationTokenSource? pending;
     private Task operation = Task.CompletedTask;
-    private bool closing, navigating;
+    private bool closing, navigating, moreFailed, moreErrorVisible;
 
     public MainWindow()
     {
@@ -122,7 +129,111 @@ public sealed partial class MainWindow : Window
         input.SetRegionRects(NonClientRegionKind.Passthrough, [Bounds(Search), Bounds(AccountButton)]);
     }
 
-    private void OnMoviesSizeChanged(object sender, SizeChangedEventArgs e) => UpdatePosterLayout();
+    private void OnMoviesLoaded(object sender, RoutedEventArgs e)
+    {
+        ScheduleLoadMore();
+    }
+
+    private static ScrollViewer? FindScrollViewer(DependencyObject parent)
+    {
+        for (int i = 0; i < VisualTreeHelper.GetChildrenCount(parent); i++)
+        {
+            var child = VisualTreeHelper.GetChild(parent, i);
+            if (child is ScrollViewer scroll) return scroll;
+            if (FindScrollViewer(child) is { } nested) return nested;
+        }
+        return null;
+    }
+
+    private void OnMoviesSizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        UpdatePosterLayout();
+        ScheduleLoadMore();
+    }
+
+    private void OnMoviesViewChanged(object? sender, ScrollViewerViewChangedEventArgs e)
+    {
+        if (e.IsIntermediate || movieScroll == null) return;
+        if (moreFailed && movieScroll.ScrollableHeight - movieScroll.VerticalOffset > movieScroll.ViewportHeight)
+            moreFailed = false;
+        TryLoadMore();
+    }
+
+    private void ScheduleLoadMore()
+    {
+        Movies.LayoutUpdated -= OnMoviesLayoutUpdated;
+        Movies.LayoutUpdated += OnMoviesLayoutUpdated;
+    }
+
+    private void OnMoviesLayoutUpdated(object? sender, object e)
+    {
+        Movies.LayoutUpdated -= OnMoviesLayoutUpdated;
+        if (movieScroll == null && FindScrollViewer(Movies) is { } scroll)
+        {
+            movieScroll = scroll;
+            movieScroll.ViewChanged += OnMoviesViewChanged;
+        }
+        TryLoadMore();
+    }
+
+    private void TryLoadMore()
+    {
+        if (closing || current != null || pending != null || loadingMore != null || moreFailed || client == null ||
+            movieScroll == null || movies.Count == 0 || movies.Count >= totalMovies ||
+            movieScroll.ScrollableHeight - movieScroll.VerticalOffset > movieScroll.ViewportHeight) return;
+        var next = LoadMoreAsync();
+        moreOperation = moreOperation.IsCompleted ? next : Task.WhenAll(moreOperation, next);
+    }
+
+    private async Task LoadMoreAsync()
+    {
+        using var request = new CancellationTokenSource();
+        loadingMore = request;
+        if (moreErrorVisible) Status.Visibility = Visibility.Collapsed;
+        moreErrorVisible = false;
+        PageLabel.Text = $"电影   {movies.Count} / {totalMovies}  ·  正在加载…";
+        try
+        {
+            var page = await client!.GetMoviesAsync(libraries[LibraryPicker.SelectedIndex], movies.Count, search, request.Token);
+            request.Token.ThrowIfCancellationRequested();
+            if (page.Items.Length == 0 && movies.Count < page.TotalRecordCount)
+                throw new JellyfinException("服务器没有返回更多电影。");
+            totalMovies = page.TotalRecordCount;
+            foreach (var movie in page.Items) movies.Add(movie);
+            UpdateMovieCount();
+            ScheduleLoadMore();
+        }
+        catch (OperationCanceledException) when (request.IsCancellationRequested) { }
+        catch (JellyfinException ex)
+        {
+            if (!request.IsCancellationRequested)
+            {
+                UpdateMovieCount();
+                moreFailed = !ex.Expired;
+                moreErrorVisible = moreFailed;
+                HandleFailure(ex.Expired ? ex : new JellyfinException(ex.Message + " 向上滚动后再向下重试，或刷新媒体库。"));
+            }
+        }
+        finally
+        {
+            if (loadingMore == request) loadingMore = null;
+        }
+    }
+
+    private void CancelLoadMore()
+    {
+        if (loadingMore != null)
+        {
+            loadingMore.Cancel();
+            UpdateMovieCount();
+        }
+        loadingMore = null;
+        moreFailed = false;
+        moreErrorVisible = false;
+    }
+
+    private void UpdateMovieCount() =>
+        PageLabel.Text = movies.Count == 0 ? "" : $"电影   {movies.Count} / {totalMovies}";
 
     private void UpdatePosterLayout()
     {
@@ -159,6 +270,7 @@ public sealed partial class MainWindow : Window
             Spinner.IsActive = false;
             Busy.Visibility = Visibility.Collapsed;
             HomeControls.IsEnabled = true;
+            ScheduleLoadMore();
         }
     }
 
@@ -268,17 +380,19 @@ public sealed partial class MainWindow : Window
     private void ClearLogin(bool forget)
     {
         StopPosters();
+        CancelLoadMore();
         client?.Dispose();
         client = null;
         var key = accountKey;
         accountKey = null;
         libraries = [];
-        LibraryPicker.ItemsSource = CompactPicker.ItemsSource = Movies.ItemsSource = null;
+        LibraryPicker.ItemsSource = CompactPicker.ItemsSource = null;
+        movies.Clear();
+        totalMovies = 0;
         Account.Text = Connection.Text = Username.Text = search = Search.Text = "";
         UpdateHomeHeader();
         EmptyPanel.Visibility = Visibility.Collapsed;
         LibraryTitle.Text = PageLabel.Text = EmptyState.Text = "";
-        PreviousPage.IsEnabled = NextPage.IsEnabled = false;
         Remember.IsChecked = true;
         LoginView.Visibility = Visibility.Visible;
         LibraryView.Visibility = Visibility.Collapsed;
@@ -292,32 +406,32 @@ public sealed partial class MainWindow : Window
         LibraryPicker.ItemsSource = libraries;
         CompactPicker.ItemsSource = libraries.Select(library => library.Name).ToArray();
         LibraryPicker.SelectedIndex = CompactPicker.SelectedIndex = libraries.Length == 0 ? -1 : 0;
-        await LoadMoviesAsync(0, ct);
+        await LoadMoviesAsync(ct);
     }
 
-    private async Task LoadMoviesAsync(int start, CancellationToken ct)
+    private async Task LoadMoviesAsync(CancellationToken ct)
     {
         int index = LibraryPicker.SelectedIndex;
-        offset = start;
+        CancelLoadMore();
         StopPosters();
-        Movies.ItemsSource = null;
+        movies.Clear();
+        totalMovies = 0;
+        Movies.ItemsSource = movies;
+        movieScroll?.ChangeView(null, 0, null, true);
         LibraryTitle.Text = index < 0 ? "电影" : libraries[index].Name;
         PageLabel.Text = "";
-        PreviousPage.IsEnabled = NextPage.IsEnabled = false;
         EmptyState.Text = index < 0 ? "没有可访问的媒体库。" : "点击刷新，重新载入电影。";
         EmptyPanel.Visibility = Visibility.Visible;
         if (index < 0) return;
-        var page = await client!.GetMoviesAsync(libraries[index], start, search, ct);
+        var page = await client!.GetMoviesAsync(libraries[index], 0, search, ct);
         ct.ThrowIfCancellationRequested();
         posters = new CancellationTokenSource();
-        Movies.ItemsSource = page.Items;
+        totalMovies = page.TotalRecordCount;
+        foreach (var movie in page.Items) movies.Add(movie);
         UpdatePosterLayout();
         EmptyState.Text = page.Items.Length > 0 ? "" : search.Length > 0 ? "没有找到匹配的电影。" : "此媒体库中没有可显示的电影。";
         EmptyPanel.Visibility = page.Items.Length > 0 ? Visibility.Collapsed : Visibility.Visible;
-        PreviousPage.IsEnabled = offset > 0;
-        NextPage.IsEnabled = offset + page.Items.Length < page.TotalRecordCount;
-        if (page.Items.Length != 0)
-            PageLabel.Text = $"电影   {offset + 1}–{offset + page.Items.Length} / {page.TotalRecordCount}";
+        UpdateMovieCount();
     }
 
     private void StopPosters()
@@ -364,7 +478,7 @@ public sealed partial class MainWindow : Window
         {
             LibraryPicker.SelectedIndex = CompactPicker.SelectedIndex = index;
             search = Search.Text = "";
-            return LoadMoviesAsync(0, ct);
+            return LoadMoviesAsync(ct);
         });
     }
 
@@ -379,27 +493,23 @@ public sealed partial class MainWindow : Window
     private Task SearchAsync(string query) => RunAsync("正在搜索电影…", ct =>
     {
         search = query;
-        return LoadMoviesAsync(0, ct);
+        return LoadMoviesAsync(ct);
     });
 
     private async void OnRefresh(object sender, RoutedEventArgs e) =>
-        await RunAsync("正在刷新媒体库…", ct => libraries.Length == 0 ? LoadLibrariesAsync(ct) : LoadMoviesAsync(offset, ct));
-
-    private async void OnPrevious(object sender, RoutedEventArgs e) =>
-        await RunAsync("正在读取电影…", ct => LoadMoviesAsync(Math.Max(0, offset - JellyfinClient.PageSize), ct));
-
-    private async void OnNext(object sender, RoutedEventArgs e) =>
-        await RunAsync("正在读取电影…", ct => LoadMoviesAsync(offset + JellyfinClient.PageSize, ct));
+        await RunAsync("正在刷新媒体库…", ct => libraries.Length == 0 ? LoadLibrariesAsync(ct) : LoadMoviesAsync(ct));
 
     private async void OnMovie(object sender, ItemClickEventArgs e) =>
         await RunAsync("正在获取直放源…", async ct =>
         {
+            CancelLoadMore();
             var session = await client!.PrepareAsync((MediaItem)e.ClickedItem, ct);
             if (ct.IsCancellationRequested)
             {
                 session.Input.Dispose();
                 ct.ThrowIfCancellationRequested();
             }
+            playingMovieId = ((MediaItem)e.ClickedItem).Id;
             await NavigateAsync(new PlayerPage(AppWindow, remote: session));
         });
 
@@ -420,7 +530,13 @@ public sealed partial class MainWindow : Window
         var previous = current;
         await NavigateAsync(null);
         if (!closing && previous.IsRemote && previous.Failure == null && client != null)
-            await RunAsync("正在刷新续播进度…", ct => LoadMoviesAsync(offset, ct));
+            await RunAsync("正在刷新续播进度…", async ct =>
+            {
+                var movie = await client.GetMovieAsync(playingMovieId!, ct);
+                int index = movies.ToList().FindIndex(item => item.Id == movie.Id);
+                if (index >= 0) movies[index] = movie;
+            });
+        playingMovieId = null;
     }
 
     private async Task NavigateAsync(PlayerPage? next)
@@ -467,9 +583,11 @@ public sealed partial class MainWindow : Window
         closing = true;
         Root.IsHitTestVisible = false;
         pending?.Cancel();
+        CancelLoadMore();
         StopPosters();
         await Task.Yield();
         await operation;
+        await moreOperation;
         if (current != null) await current.StopAsync();
         WindowPlacement.Save(this);
         if (current?.Failure is { } failure) Trace.TraceWarning(failure.Message);

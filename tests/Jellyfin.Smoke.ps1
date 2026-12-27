@@ -2,12 +2,18 @@ param(
     [string]$Exe,
     [string]$Media,
     [string]$Config = "$PSScriptRoot\TestMedia.json",
-    [double]$SeekTo = 8.4
+    [double]$SeekTo = 8.4,
+    [switch]$LibraryOnly
 )
 . "$PSScriptRoot\WinUI.ps1"
 . "$PSScriptRoot\TestMedia.ps1"
 
-$Media = Resolve-TestMedia -Media $Media -Config $Config
+if ($LibraryOnly) {
+    $mediaData = [byte[]]::new(0)
+} else {
+    $Media = Resolve-TestMedia -Media $Media -Config $Config
+    $mediaData = [IO.File]::ReadAllBytes((Resolve-Path $Media))
+}
 
 # The mock owns only a random loopback port. Never sign in to the address prefilled by the app.
 $socket = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
@@ -18,7 +24,7 @@ $listener = [Net.HttpListener]::new()
 $listener.Prefixes.Add("$address/")
 $state = [hashtable]::Synchronized(@{
     Mode = 'play'; Position = 0L; Starts = 0; Progress = 0; Stops = 0; Ranges = 0
-    Movie = [guid]::NewGuid().ToString('N'); Data = [IO.File]::ReadAllBytes((Resolve-Path $Media))
+    Movie = [guid]::NewGuid().ToString('N'); Data = $mediaData
     Poster = [IO.File]::ReadAllBytes((Resolve-Path "$PSScriptRoot\..\src\CinePane\Assets\CinePane.png"))
     Posters = 0; Restores = 0; Logouts = 0
     ReleaseDelay = [Threading.ManualResetEvent]::new($false)
@@ -33,7 +39,7 @@ $null = $server.AddScript({
     $otherUser = [guid]::NewGuid().ToString('N')
     $library = [guid]::NewGuid().ToString('N')
     $secondLibrary = [guid]::NewGuid().ToString('N')
-    $archiveIds = @(1..39 | ForEach-Object { [guid]::NewGuid().ToString('N') })
+    $archiveIds = @(1..80 | ForEach-Object { [guid]::NewGuid().ToString('N') })
     $source = 'fixture+source'
     function Reply($obj) {
         $res.ContentType = 'application/json'
@@ -77,20 +83,25 @@ $null = $server.AddScript({
                 if ($query['parentId'] -notin $library,$secondLibrary -or $query['includeItemTypes'] -ne 'Movie') { throw 'Wrong library filter' }
                 $s.Search = $query['searchTerm']
                 $s.Offset = [int]$query['startIndex']
+                if ($s.Offset -gt 0 -and $s.FailMore) {
+                    $s.FailMore = $false
+                    $res.StatusCode = 503
+                    $res.Close()
+                    break
+                }
                 if ($s.Search -eq 'no results') {
                     Reply @{Items=@(); TotalRecordCount=0}
                     break
                 }
                 if ($query['parentId'] -eq $secondLibrary) {
                     $s.Library = 'Archive'
-                    $items = @($item)
-                    if ($s.Offset -eq 0) {
-                        for ($i = 0; $i -lt $archiveIds.Count; $i++) {
-                            $items += @{Id=$archiveIds[$i]; Name="Archive movie $i with a long title for layout testing"
-                                        ProductionYear=2020; RunTimeTicks=54000000000L}
-                        }
+                    $all = @($item)
+                    for ($i = 0; $i -lt $archiveIds.Count; $i++) {
+                        $all += @{Id=$archiveIds[$i]; Name="Archive movie $i with a long title for layout testing"
+                                  ProductionYear=2020; RunTimeTicks=54000000000L}
                     }
-                    Reply @{Items=$items; TotalRecordCount=41}
+                    $items = @($all | Select-Object -Skip $s.Offset -First 40)
+                    Reply @{Items=$items; TotalRecordCount=$all.Count}
                     break
                 }
                 $s.Library = 'Movies'
@@ -222,7 +233,7 @@ function Assert-LibraryLayout([bool]$compact, [double]$scale) {
     $hidden = Find-Control $(if ($compact) { 'LibraryPicker' } else { 'CompactPicker' })
     if ($hidden -and !$hidden.Current.IsOffscreen) { throw 'Both library navigation modes are visible' }
     $bounds = $window.Current.BoundingRectangle
-    foreach ($id in 'AccountButton', 'Search', 'RefreshButton', 'PreviousPage', 'NextPage') {
+    foreach ($id in 'AccountButton', 'Search', 'RefreshButton') {
         $control = Find-Control $id
         if (!$control -or $control.Current.IsOffscreen) { throw "$id is not visible" }
         $rect = $control.Current.BoundingRectangle
@@ -308,7 +319,7 @@ try {
         [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty,
             [Windows.Automation.ControlType]::ListItem))
     $entries[1].GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
-    Wait-For 'second library' { $state.Library -eq 'Archive' -and (Find-Control 'NextPage').Current.IsEnabled }
+    Wait-For 'second library' { $state.Library -eq 'Archive' -and (Find-Control 'PageLabel').Current.Name -match '^\u7535\u5f71   40 / 81$' }
     Assert-LibraryLayout $false $scale
     foreach ($width in 780, 450) {
         $transform.Resize($width * $scale, 560 * $scale)
@@ -321,7 +332,7 @@ try {
     Wait-For 'compact library switch' { $state.Library -eq 'Movies' -and (Get-Movie) }
     $compact.SetFocus()
     [ClientKeys]::Press($app.MainWindowHandle, 0x28)
-    Wait-For 'compact library selection sync' { $state.Library -eq 'Archive' -and (Find-Control 'NextPage').Current.IsEnabled }
+    Wait-For 'compact library selection sync' { $state.Library -eq 'Archive' -and (Find-Control 'PageLabel').Current.Name -match '^\u7535\u5f71   40 / 81$' }
     $transform.Resize(960 * $scale, 560 * $scale)
     Wait-For 'restore library sidebar' { Find-Control 'LibraryPicker' }
     Assert-LibraryLayout $false $scale
@@ -332,24 +343,42 @@ try {
     $search.SetFocus()
     $search.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue('film & tv')
     [ClientKeys]::Press($app.MainWindowHandle, 0x0D)
-    Wait-For 'escaped movie search' { $state.Search -eq 'film & tv' -and (Find-Control 'NextPage').Current.IsEnabled }
+    Wait-For 'escaped movie search' { $state.Search -eq 'film & tv' -and (Find-Control 'PageLabel').Current.Name -match '^\u7535\u5f71   40 / 81$' }
     $search.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue('no results')
     [ClientKeys]::Press($app.MainWindowHandle, 0x0D)
     Wait-For 'empty search result' {
         $state.Search -eq 'no results' -and !(Get-Movie) -and
-            (Find-Control 'EmptyState').Current.Name -match '^\u6ca1\u6709\u627e\u5230\u5339\u914d\u7684\u7535\u5f71\u3002$' -and
-            !(Find-Control 'NextPage').Current.IsEnabled
+            (Find-Control 'EmptyState').Current.Name -match '^\u6ca1\u6709\u627e\u5230\u5339\u914d\u7684\u7535\u5f71\u3002$'
     }
     $search.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue('')
     Wait-For 'clear search resets results' { !$state.Search -and !$state.Offset -and (Get-Movie) }
     $search.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue('film & tv')
     [ClientKeys]::Press($app.MainWindowHandle, 0x0D)
-    Wait-For 'search after empty state' { $state.Search -eq 'film & tv' -and (Find-Control 'NextPage').Current.IsEnabled }
-    Invoke-Button 'NextPage'
-    Wait-For 'search pagination' { $state.Search -eq 'film & tv' -and $state.Offset -eq 40 -and (Get-Movie) }
+    Wait-For 'search after empty state' { $state.Search -eq 'film & tv' -and (Find-Control 'PageLabel').Current.Name -match '^\u7535\u5f71   40 / 81$' }
+    if ((Find-Control 'NextPage') -or (Find-Control 'PreviousPage')) { throw 'Manual pagination is visible' }
+    $scroll = (Find-Control 'Movies').GetCurrentPattern([Windows.Automation.ScrollPattern]::Pattern)
+    $state.FailMore = $true
+    $scroll.SetScrollPercent(-1, 100)
+    Wait-For 'load failure reported' { (Find-Control 'Status').Current.Name -match 'HTTP 503' }
+    if ((Find-Control 'PageLabel').Current.Name -notmatch '^\u7535\u5f71   40 / 81$') { throw 'Load failure lost existing movies' }
+    $scroll.SetScrollPercent(-1, 0)
+    Wait-For 'scroll away before retry' { $scroll.Current.VerticalScrollPercent -eq 0 }
+    $scroll.SetScrollPercent(-1, 100)
+    Wait-For 'automatic second batch' { $state.Search -eq 'film & tv' -and $state.Offset -eq 40 -and
+        (Find-Control 'PageLabel').Current.Name -match '^\u7535\u5f71   80 / 81$' }
+    $scroll.SetScrollPercent(-1, 0)
+    Wait-For 'first batch retained' { (Get-Movie).Current.Name -match 'Fixture movie' }
+    $scroll.SetScrollPercent(-1, 100)
+    Wait-For 'automatic final batch' { $state.Offset -eq 80 -and (Find-Control 'PageLabel').Current.Name -match '^\u7535\u5f71   81 / 81$' }
+    $scroll.SetScrollPercent(-1, 100)
+    Wait-For 'last movie displayed' { (Get-Movie).Current.Name -match 'Archive movie 79' -or
+        $null -ne (Find-Control 'Movies').FindFirst([Windows.Automation.TreeScope]::Descendants,
+            [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty,
+                'Archive movie 79 with a long title for layout testing')) }
     $entries[0].GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
     Wait-For 'reset search and page' { $state.Library -eq 'Movies' -and !$state.Search -and !$state.Offset -and (Get-Movie) }
-    Write-Host 'Verified libraries, posters, search and pagination.'
+    Write-Host 'Verified libraries, posters, search and automatic loading.'
+    if ($LibraryOnly) { return }
     Open-Movie
     Wait-For 'player' { (Find-Control 'InfoButton').Current.IsEnabled }
     if (Find-Control 'Search') { throw 'Search is visible during playback' }

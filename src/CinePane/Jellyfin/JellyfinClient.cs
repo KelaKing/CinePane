@@ -177,10 +177,13 @@ internal sealed class JellyfinClient : IDisposable
         return await response.Content.ReadAsByteArrayAsync(ct);
     }
 
+    internal Task<MediaItem> GetMovieAsync(string movieId, CancellationToken ct) =>
+        GetAsync<MediaItem>($"Items/{ParseId(movieId):N}?userId={userId:N}", ct);
+
     internal async Task<PlaybackSession> PrepareAsync(MediaItem movie, CancellationToken ct)
     {
         Guid itemId = ParseId(movie.Id);
-        var item = await GetAsync<MediaItem>($"Items/{itemId:N}?userId={userId:N}", ct);
+        var item = await GetMovieAsync(movie.Id, ct);
         long start = item.UserData?.PlaybackPositionTicks ?? 0;
         if (start < 0 || start >= item.RunTimeTicks) start = 0;
         var info = await PostAsync<PlaybackInfo>($"Items/{itemId:N}/PlaybackInfo", new
