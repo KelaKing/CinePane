@@ -94,7 +94,7 @@
                     </ScrollViewer>
 
                     <Grid x:Name="LibraryView" Grid.Row="1" Visibility="Collapsed" ColumnDefinitions="Auto,*">
-                        <Grid x:Name="Sidebar" RowDefinitions="Auto,*,Auto" Width="208" RowSpacing="16"
+                        <Grid x:Name="Sidebar" RowDefinitions="Auto,*" Width="208" RowSpacing="16"
                               Background="#151820" BorderBrush="{StaticResource HomeBorderBrush}"
                               BorderThickness="0,0,1,0" Padding="12,24,12,20">
                             <TextBlock Text="媒体库" FontSize="12" Foreground="{StaticResource HomeMutedBrush}"
@@ -119,17 +119,11 @@
                                     </DataTemplate>
                                 </ListView.ItemTemplate>
                             </ListView>
-                            <StackPanel Grid.Row="2" Spacing="6" Margin="14,0">
-                                <TextBlock Text="JELLYFIN" FontSize="11" CharacterSpacing="140"
-                                           Foreground="{StaticResource HomeMutedBrush}"/>
-                                <TextBlock Text="原生播放 · 电影直放" FontSize="12" Foreground="{StaticResource HomeMutedBrush}"/>
-                            </StackPanel>
                         </Grid>
                         <Grid x:Name="LibraryContent" Grid.Column="1" RowDefinitions="Auto,*,Auto"
                               Margin="24,22,24,16" RowSpacing="16">
                             <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
                                 <StackPanel Spacing="4">
-                                    <TextBlock Text="你的电影收藏" FontSize="12" Foreground="{StaticResource HomeMutedBrush}"/>
                                     <TextBlock x:Name="LibraryTitle" FontSize="28" FontWeight="SemiBold"
                                                TextTrimming="CharacterEllipsis"/>
                                     <ComboBox x:Name="CompactPicker" AutomationProperties.Name="选择媒体库"

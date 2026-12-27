@@ -5,6 +5,7 @@ using System.Net;
 using System.Net.Http;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
+using System.Net.Sockets;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
@@ -92,15 +93,55 @@ internal sealed class JellyfinClient : IDisposable
             throw new JellyfinException("请输入不含凭据和查询参数的 HTTPS 服务器地址。本机也可使用 HTTP。");
 
         deviceId = savedDeviceId == null ? Guid.NewGuid().ToString("N") : ParseId(savedDeviceId).ToString("N");
-        http = new HttpClient(new HttpClientHandler
+        var handler = new SocketsHttpHandler
         {
             AllowAutoRedirect = false, UseCookies = false, UseProxy = !server.IsLoopback
-        })
+        };
+        if (server.Host.Equals("localhost", StringComparison.OrdinalIgnoreCase) &&
+            Socket.OSSupportsIPv4 && Socket.OSSupportsIPv6)
+            handler.ConnectCallback = ConnectLocalhostAsync;
+        http = new HttpClient(handler)
         {
             BaseAddress = new Uri(server.AbsoluteUri.TrimEnd('/') + "/"),
             Timeout = TimeSpan.FromSeconds(12)
         };
         SetAuthorization(null);
+    }
+
+    private static async ValueTask<Stream> ConnectLocalhostAsync(SocketsHttpConnectionContext context, CancellationToken ct)
+    {
+        // Race only TCP connections so the HTTP Host, TLS name and saved server address stay unchanged.
+        using var attempts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        int port = context.DnsEndPoint.Port;
+        var ipv4 = ConnectLoopbackAsync(IPAddress.Loopback, port, attempts.Token);
+        await Task.WhenAny(ipv4, Task.Delay(150, ct)).ConfigureAwait(false);
+        if (ipv4.IsCompletedSuccessfully || ct.IsCancellationRequested) return await ipv4.ConfigureAwait(false);
+
+        var ipv6 = ConnectLoopbackAsync(IPAddress.IPv6Loopback, port, attempts.Token);
+        var first = await Task.WhenAny(ipv4, ipv6).ConfigureAwait(false);
+        var other = first == ipv4 ? ipv6 : ipv4;
+        if (first.Exception?.InnerException is SocketException) return await other.ConfigureAwait(false);
+
+        // Both sockets may have connected before cancellation reached the losing attempt.
+        attempts.Cancel();
+        try { (await other.ConfigureAwait(false)).Dispose(); }
+        catch (Exception ex) when (ex is SocketException or OperationCanceledException) { }
+        return await first.ConfigureAwait(false);
+    }
+
+    private static async Task<NetworkStream> ConnectLoopbackAsync(IPAddress address, int port, CancellationToken ct)
+    {
+        var socket = new Socket(address.AddressFamily, SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
+        try
+        {
+            await socket.ConnectAsync(address, port, ct).ConfigureAwait(false);
+            return new NetworkStream(socket, ownsSocket: true);
+        }
+        catch
+        {
+            socket.Dispose();
+            throw;
+        }
     }
 
     private void SetAuthorization(string? token)

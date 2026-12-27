@@ -186,17 +186,48 @@ function Get-Movie {
     }
 }
 
-function Connect-Mock([string]$name = 'fixture', [switch]$temporary) {
+function Start-Login([string]$serverAddress, [string]$name, [switch]$temporary) {
     Wait-For 'login' { (Find-Control 'LoginButton').Current.IsEnabled }
     $editor = (Find-Control 'ServerAddress').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern)
-    $editor.SetValue($address)
+    $editor.SetValue($serverAddress)
     (Find-Control 'Username').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue($name)
     $remember = (Find-Control 'Remember').GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern)
     if ($remember.Current.ToggleState -ne 'On') { throw 'Remember login should default to checked' }
     if ($temporary) { $remember.Toggle() }
-    if ($editor.Current.Value -ne $address) { throw 'Not pointing to mock' }
+    if ($editor.Current.Value -ne $serverAddress) { throw 'Not pointing to mock' }
     Invoke-Button 'LoginButton'
+}
+
+function Connect-Mock([string]$name = 'fixture', [switch]$temporary) {
+    Start-Login $address $name -temporary:$temporary
     Wait-For 'movie library' { Get-Movie }
+}
+
+function Assert-Localhost([Net.IPAddress]$ip) {
+    # A single-family listener exposes the two-second Windows delay when the other address is tried serially.
+    $probe = [Net.Sockets.TcpListener]::new($ip, 0)
+    $probe.Start()
+    $peer = $null
+    try {
+        $port = $probe.LocalEndpoint.Port
+        Start-Login "http://localhost:$port/mock" 'fixture'
+        if (!$probe.Server.Poll(1500000, 'SelectRead')) { throw "Slow localhost connection to $ip" }
+        $peer = $probe.AcceptTcpClient()
+        $peer.ReceiveTimeout = 2000
+        $reader = [IO.StreamReader]::new($peer.GetStream())
+        if ($reader.ReadLine() -ne 'GET /mock/System/Info/Public HTTP/1.1') { throw 'Wrong localhost request' }
+        $foundHost = $false
+        while ($line = $reader.ReadLine()) {
+            if ($line -eq "Host: localhost:$port") { $foundHost = $true }
+        }
+        if (!$foundHost) { throw 'The localhost Host header was rewritten' }
+        Invoke-Button 'CancelButton'
+        Wait-For 'cancel localhost request' { (Find-Control 'LoginButton').Current.IsEnabled }
+        Write-Host "Verified localhost connection to $ip and preserved Host header."
+    } finally {
+        if ($peer) { $peer.Dispose() }
+        $probe.Stop()
+    }
 }
 
 function Open-Movie {
@@ -290,6 +321,8 @@ try {
         [Math]::Abs(($form.Left + $form.Right - $bounds.Left - $bounds.Right) / 2) -lt 3
     }
     if (Find-Control 'Search') { throw 'Search is visible before login' }
+    Assert-Localhost ([Net.IPAddress]::Loopback)
+    if ([Net.Sockets.Socket]::OSSupportsIPv6) { Assert-Localhost ([Net.IPAddress]::IPv6Loopback) }
     Connect-Mock
     Assert-TitleSearch
     Wait-For 'authenticated poster' { $state.Posters -gt 0 }
