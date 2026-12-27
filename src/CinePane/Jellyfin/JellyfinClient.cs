@@ -29,9 +29,17 @@ internal sealed class SavedLogin
 }
 
 internal sealed record UserData(long PlaybackPositionTicks);
+internal sealed record Person(string Name, string Type, string? Role);
 internal sealed record MediaItem(string Id, string Name, int? ProductionYear, long? RunTimeTicks,
     UserData? UserData, string? CollectionType, ImageTags? ImageTags)
 {
+    public string[]? BackdropImageTags { get; init; }
+    public string? Overview { get; init; }
+    public string[]? Genres { get; init; }
+    public string? OfficialRating { get; init; }
+    public double? CommunityRating { get; init; }
+    public Person[]? People { get; init; }
+
     public double Progress => RunTimeTicks is > 0 && UserData?.PlaybackPositionTicks is > 0
         ? Math.Clamp(100.0 * UserData.PlaybackPositionTicks / RunTimeTicks.Value, 0, 100) : 0;
 
@@ -210,9 +218,10 @@ internal sealed class JellyfinClient : IDisposable
         return result.Items != null ? result : throw new JellyfinException("服务器没有返回有效的电影列表。");
     }
 
-    internal async Task<byte[]> GetPosterAsync(string movieId, string tag, CancellationToken ct)
+    internal async Task<byte[]> GetImageAsync(string movieId, string tag, bool backdrop, CancellationToken ct)
     {
-        string path = $"Items/{ParseId(movieId):N}/Images/Primary?maxWidth=360&quality=85&tag={Uri.EscapeDataString(tag)}";
+        string image = backdrop ? "Backdrop/0?maxWidth=1600" : "Primary?maxWidth=360";
+        string path = $"Items/{ParseId(movieId):N}/Images/{image}&quality=85&tag={Uri.EscapeDataString(tag)}";
         using var request = new HttpRequestMessage(HttpMethod.Get, path);
         using var response = await SendAsync(request, HttpCompletionOption.ResponseContentRead, ct);
         return await response.Content.ReadAsByteArrayAsync(ct);

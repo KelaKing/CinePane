@@ -26,7 +26,7 @@ $state = [hashtable]::Synchronized(@{
     Mode = 'play'; Position = 0L; Starts = 0; Progress = 0; Stops = 0; Ranges = 0
     Movie = [guid]::NewGuid().ToString('N'); Data = $mediaData
     Poster = [IO.File]::ReadAllBytes((Resolve-Path "$PSScriptRoot\..\src\CinePane\Assets\CinePane.png"))
-    Posters = 0; Restores = 0; Logouts = 0
+    Posters = 0; Backdrops = 0; Restores = 0; Logouts = 0
     ReleaseDelay = [Threading.ManualResetEvent]::new($false)
 })
 $server = [PowerShell]::Create()
@@ -113,7 +113,24 @@ $null = $server.AddScript({
                 $res.ContentType = 'image/png'
                 $res.Close($s.Poster, $false)
             }
-            "Items/$($s.Movie)" { Reply $item }
+            "Items/$($s.Movie)/Images/Backdrop/0" {
+                if ($query['tag'] -ne 'mock-backdrop') { throw 'Incorrect backdrop tag' }
+                $s.Backdrops++
+                $res.ContentType = 'image/png'
+                $res.Close($s.Poster, $false)
+            }
+            "Items/$($s.Movie)" {
+                $item.ProductionYear = 2024
+                $item.Overview = 'A fixture synopsis.'
+                $item.Genres = @('Drama', 'Adventure')
+                $item.CommunityRating = 8.5
+                $item.OfficialRating = 'PG'
+                $item.BackdropImageTags = @('mock-backdrop')
+                $item.People = @(@{ Name='Fixture director'; Type='Director' },
+                                 @{ Name='Fixture actor'; Type='Actor'; Role='Hero' })
+                Reply $item
+            }
+            "Items/$($archiveIds[-1])" { Reply @{Id=$archiveIds[-1]; Name='Archive movie 79'} }
             "Items/$($s.Movie)/PlaybackInfo" {
                 if (!$body.EnableDirectPlay -or $body.EnableTranscoding -or !$body.DeviceProfile.DirectPlayProfiles -or
                     $body.StartTimeTicks -ne $s.Position) { throw 'Invalid negotiation or resume point' }
@@ -230,8 +247,23 @@ function Assert-Localhost([Net.IPAddress]$ip) {
     }
 }
 
-function Open-Movie {
+function Open-Details {
     (Get-Movie).GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+    Wait-For 'movie details' { (Find-Control 'DetailsPlay').Current.IsEnabled }
+}
+
+function Invoke-QuickPlay {
+    Wait-For 'visible poster' { (Find-Control 'Poster').Current.BoundingRectangle.Width -gt 0 }
+    $poster = (Find-Control 'Poster').Current.BoundingRectangle
+    [ClientKeys]::Hover($app.MainWindowHandle, ($poster.Left + 20), ($poster.Top + 30), {
+        Wait-For 'poster quick play' { (Find-Control 'QuickPlay').Current.IsEnabled }
+        $play = (Find-Control 'QuickPlay').Current.BoundingRectangle
+        if ($play.IsEmpty -or [Math]::Abs($play.Left + $play.Right - $poster.Left - $poster.Right) -gt 3 -or
+            [Math]::Abs($play.Top + $play.Bottom - $poster.Top - $poster.Bottom) -gt 3) {
+            throw "Play button is not centered: play=$play poster=$poster"
+        }
+        Invoke-Button 'QuickPlay'
+    })
 }
 
 function Invoke-AccountAction([string]$id) {
@@ -251,7 +283,7 @@ function Assert-TitleSearch {
     }
     # UI Automation can focus an edit even when the window consumes mouse input as a drag.
     foreach ($x in ($box.Left + 8 * $scale), ($box.Right - 16 * $scale), ($account.Left + $account.Width / 2)) {
-        if ([ClientKeys]::HitTest($app.MainWindowHandle, $x, $y) -ne 1) { throw "Title bar control is not clickable at $x,$y" }
+        Wait-For "clickable title bar control at $x,$y" { [ClientKeys]::HitTest($app.MainWindowHandle, $x, $y) -eq 1 }
     }
     if ([ClientKeys]::HitTest($app.MainWindowHandle, ($account.Right + 20 * $scale), $y) -ne 2) {
         throw 'No drag region between account menu and caption buttons'
@@ -342,6 +374,37 @@ try {
     Connect-Mock
     Assert-TitleSearch
     Wait-For 'authenticated poster' { $state.Posters -gt 0 }
+    $state.Position = 900000000L
+    Open-Details
+    Wait-For 'authenticated backdrop' { $state.Backdrops -gt 0 }
+    if ($state.Session -or (Find-Control 'Search') -or (Find-Control 'DetailsTitle').Current.Name -ne 'Fixture movie' -or
+        (Find-Control 'DetailsMetadata').Current.Name -notmatch '2024.*60.*PG.*8[.,]5' -or
+        (Find-Control 'DetailsGenres').Current.Name -notmatch 'Drama.*Adventure' -or
+        (Find-Control 'DetailsOverview').Current.Name -ne 'A fixture synopsis.' -or
+        (Find-Control 'DetailsDirectors').Current.Name -notmatch 'Fixture director' -or
+        (Find-Control 'DetailsCast').Current.Name -notmatch 'Fixture actor.*Hero' -or
+        (Find-Control 'DetailsPlayLabel').Current.Name -notmatch '0:01:30') { throw 'Incorrect movie details or unwanted autoplay' }
+    $state.Mode = 'remux'
+    Invoke-Button 'DetailsPlay'
+    Wait-For 'resume from details without leaving on failure' {
+        $state.Requested -eq $state.Position -and (Find-Control 'Status').Current.Name -match 'Direct Play' -and
+            (Find-Control 'DetailsPlay').Current.IsEnabled
+    }
+    $state.Position = 0L
+    $state.Session = $null
+    Invoke-Button 'DetailsBack'
+    Wait-For 'back to library' { Get-Movie }
+    Assert-TitleSearch
+    Invoke-QuickPlay
+    Wait-For 'quick play from library' {
+        $state.Session -and $state.Requested -eq 0 -and (Find-Control 'Status').Current.Name -match 'Direct Play' -and (Get-Movie)
+    }
+    $refresh = (Find-Control 'RefreshButton').Current.BoundingRectangle
+    [ClientKeys]::Hover($app.MainWindowHandle, ($refresh.Left + 15), ($refresh.Top + 15), {
+        Wait-For 'quick play hidden outside poster' { !(Find-Control 'QuickPlay') }
+    })
+    $state.Mode = 'play'
+    Write-Host 'Verified poster quick play, details, resume and back navigation.'
     Invoke-AccountAction 'SwitchButton'
     Connect-Mock 'second'
     Assert-TitleSearch
@@ -424,11 +487,25 @@ try {
         $null -ne (Find-Control 'Movies').FindFirst([Windows.Automation.TreeScope]::Descendants,
             [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty,
                 'Archive movie 79 with a long title for layout testing')) }
+    $last = (Find-Control 'Movies').FindAll([Windows.Automation.TreeScope]::Descendants,
+        [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty,
+            [Windows.Automation.ControlType]::ListItem)) | Select-Object -Last 1
+    $last.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+    Wait-For 'details without optional metadata' {
+        (Find-Control 'DetailsTitle').Current.Name -eq 'Archive movie 79' -and (Find-Control 'DetailsPlay').Current.IsEnabled
+    }
+    if ((Find-Control 'DetailsCast') -or (Find-Control 'DetailsGenres')) { throw 'Previous movie metadata leaked' }
+    (Find-Control 'DetailsPlay').SetFocus()
+    [ClientKeys]::Press($app.MainWindowHandle, 0x1B)
+    Wait-For 'preserved search and scroll after details' {
+        (Find-Control 'Movies') -and $scroll.Current.VerticalScrollPercent -gt 99 -and $state.Search -eq 'film & tv' -and $state.Offset -eq 80
+    }
     $entries[0].GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
     Wait-For 'reset search and page' { $state.Library -eq 'Movies' -and !$state.Search -and !$state.Offset -and (Get-Movie) }
     Write-Host 'Verified libraries, posters, search and automatic loading.'
     if ($LibraryOnly) { return }
-    Open-Movie
+    Open-Details
+    Invoke-Button 'DetailsPlay'
     Wait-For 'player' { (Find-Control 'InfoButton').Current.IsEnabled }
     if (Find-Control 'Search') { throw 'Search is visible during playback' }
     Invoke-Button 'InfoButton'
@@ -446,10 +523,15 @@ try {
     Wait-For 'seek report in ticks' { [Math]::Abs($state.Latest.PositionTicks / 1e7 - $SeekTo) -lt 0.15 }
     $first = $state.Session
     Invoke-Button 'BackButton'
-    Wait-For 'stop before library' { $state.Stops -eq 1 -and (Get-Movie) }
+    Wait-For 'stop before refreshed details' {
+        $state.Stops -eq 1 -and (Find-Control 'DetailsPlay').Current.IsEnabled -and
+            (Find-Control 'DetailsPlayLabel').Current.Name -match '\d+:\d+:\d+'
+    }
+    Invoke-Button 'DetailsBack'
+    Wait-For 'return from refreshed details' { Get-Movie }
     Assert-TitleSearch
     if ([Math]::Abs($state.Position / 1e7 - $SeekTo) -ge 0.15) { throw 'Wrong stop position' }
-    Open-Movie
+    Invoke-QuickPlay
     Wait-For 'new session' { $state.Starts -eq 2 -and (Find-Control 'Timeline').Current.IsEnabled }
     $slider = (Find-Control 'Timeline').GetCurrentPattern([Windows.Automation.RangeValuePattern]::Pattern)
     if ($state.Session -eq $first -or $state.Requested -ne $state.Position -or
@@ -464,7 +546,7 @@ try {
     }
     foreach ($mode in $cases.Keys) {
         $state.Mode = $mode
-        Open-Movie
+        Invoke-QuickPlay
         if ($mode -eq 'delay') {
             Wait-For 'cancellable playback' { $state.Waiting -and (Find-Control 'CancelButton').Current.IsEnabled }
             Invoke-Button 'CancelButton'
@@ -477,7 +559,7 @@ try {
         Write-Host "${mode}:" (Find-Control 'Status').Current.Name
     }
     $state.Mode = 'stall'
-    Open-Movie
+    Invoke-QuickPlay
     Wait-For 'blocked media read' { $state.Stalled -and (Find-Control 'BackButton').Current.IsEnabled }
     Invoke-Button 'BackButton'
     Wait-For 'cancel blocked media read' { Get-Movie }
@@ -492,7 +574,7 @@ try {
     if (Find-Control 'RestoreButton') { throw 'Expired account still available' }
     Connect-Mock -temporary
     Assert-TitleSearch
-    Open-Movie
+    Invoke-QuickPlay
     Wait-For 'playback before close' { $state.Starts -eq 3 }
     Stop-Client
     if ($state.Stops -ne 3) { throw 'Window close did not stop playback exactly once' }

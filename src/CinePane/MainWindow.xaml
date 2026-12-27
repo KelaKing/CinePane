@@ -14,7 +14,7 @@
                 <Setter Property="Padding" Value="0"/>
             </Style>
         </Grid.Resources>
-        <Grid x:Name="Home">
+        <Grid x:Name="Home" KeyDown="OnHomeKey">
             <ContentControl x:Name="HomeControls" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch">
                 <Grid RowDefinitions="Auto,*,Auto">
                     <Border x:Name="HomeHeader" Background="#161920" BorderBrush="{StaticResource HomeBorderBrush}"
@@ -166,7 +166,8 @@
                                         <DataTemplate x:DataType="media:MediaItem">
                                             <StackPanel Margin="6,6,6,16">
                                                 <Viewbox Stretch="Uniform" HorizontalAlignment="Stretch" Margin="0,0,0,4">
-                                                    <Border Width="168" Height="252" CornerRadius="8">
+                                                    <Border Width="168" Height="252" CornerRadius="8"
+                                                            PointerEntered="OnCoverEntered" PointerExited="OnCoverExited">
                                                         <Border.Background>
                                                             <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
                                                                 <GradientStop Color="#293344"/>
@@ -192,6 +193,15 @@
                                                                        VerticalAlignment="Bottom"/>
                                                             <ProgressBar Value="{x:Bind Progress}" VerticalAlignment="Bottom" Height="3"
                                                                          Foreground="#FFBA89" Background="Transparent"/>
+                                                            <Grid x:Name="PlayOverlay" Visibility="Collapsed" Background="#66080B15">
+                                                                <Button AutomationProperties.AutomationId="QuickPlay"
+                                                                        AutomationProperties.Name="直接播放" ToolTipService.ToolTip="直接播放"
+                                                                        Click="OnPlayMovie" Style="{StaticResource AccentButtonStyle}"
+                                                                        Width="52" Height="52" CornerRadius="26" Padding="0"
+                                                                        HorizontalAlignment="Center" VerticalAlignment="Center">
+                                                                    <FontIcon Glyph="&#xE768;" FontSize="23"/>
+                                                                </Button>
+                                                            </Grid>
                                                         </Grid>
                                                     </Border>
                                                 </Viewbox>
@@ -216,6 +226,68 @@
                             </Grid>
                         </Grid>
                     </Grid>
+                    <ScrollViewer x:Name="DetailsView" Grid.Row="1" Visibility="Collapsed"
+                                  HorizontalScrollBarVisibility="Disabled" HorizontalContentAlignment="Stretch">
+                        <Grid>
+                            <Grid Height="480" VerticalAlignment="Top" Background="#293344" IsHitTestVisible="False">
+                                <Image x:Name="Backdrop" Stretch="UniformToFill" DataContextChanged="OnPosterChanged"/>
+                                <Border>
+                                    <Border.Background>
+                                        <LinearGradientBrush StartPoint="0,0" EndPoint="1,0">
+                                            <GradientStop Color="#EA101218"/>
+                                            <GradientStop Color="#B8101218" Offset="0.55"/>
+                                            <GradientStop Color="#48101218" Offset="1"/>
+                                        </LinearGradientBrush>
+                                    </Border.Background>
+                                </Border>
+                                <Border>
+                                    <Border.Background>
+                                        <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                                            <GradientStop Color="#00101218"/>
+                                            <GradientStop Color="#FF101218" Offset="1"/>
+                                        </LinearGradientBrush>
+                                    </Border.Background>
+                                </Border>
+                            </Grid>
+                            <StackPanel MaxWidth="1120" Padding="32,16,32,36" Spacing="22">
+                                <Button x:Name="DetailsBack" Click="OnDetailsBack" Style="{StaticResource OverlayButton}"
+                                        ToolTipService.ToolTip="返回媒体库 (Esc)">
+                                    <StackPanel Orientation="Horizontal" Spacing="10">
+                                        <FontIcon Glyph="&#xE72B;" FontSize="16"/>
+                                        <TextBlock Text="返回媒体库"/>
+                                    </StackPanel>
+                                </Button>
+                                <Grid ColumnDefinitions="Auto,*" ColumnSpacing="32">
+                                    <Grid Width="208" Height="312" VerticalAlignment="Top" CornerRadius="12"
+                                          Background="#222A38" BorderBrush="{StaticResource HomeBorderBrush}" BorderThickness="1">
+                                        <FontIcon Glyph="&#xE8B2;" FontSize="48" Foreground="#71809E"/>
+                                        <Image Stretch="UniformToFill" DataContextChanged="OnPosterChanged"/>
+                                        <ProgressBar Value="{Binding Progress}" VerticalAlignment="Bottom" Height="4"
+                                                     Foreground="#FFBA89" Background="Transparent"/>
+                                    </Grid>
+                                    <StackPanel Grid.Column="1" Spacing="12" VerticalAlignment="Center">
+                                        <TextBlock x:Name="DetailsTitle" FontSize="34" FontWeight="SemiBold" TextWrapping="Wrap"/>
+                                        <TextBlock x:Name="DetailsMetadata" FontSize="16" Foreground="#FFCA9F" TextWrapping="Wrap"/>
+                                        <TextBlock x:Name="DetailsGenres" Foreground="#D3D9ED" TextWrapping="Wrap"/>
+                                        <Button x:Name="DetailsPlay" Click="OnPlayMovie" Style="{StaticResource AccentButtonStyle}"
+                                                Height="44" Padding="24,0" Margin="0,8" CornerRadius="22">
+                                            <StackPanel Orientation="Horizontal" Spacing="10">
+                                                <FontIcon Glyph="&#xE768;" FontSize="18"/>
+                                                <TextBlock x:Name="DetailsPlayLabel" FontWeight="SemiBold"/>
+                                            </StackPanel>
+                                        </Button>
+                                        <TextBlock x:Name="DetailsOverview" TextWrapping="Wrap" FontSize="16" LineHeight="25"/>
+                                    </StackPanel>
+                                </Grid>
+                                <StackPanel x:Name="Credits" BorderBrush="{StaticResource HomeBorderBrush}"
+                                            BorderThickness="0,1,0,0" Padding="0,20,0,0" Spacing="12">
+                                    <TextBlock Text="演职人员" FontSize="20" FontWeight="SemiBold"/>
+                                    <TextBlock x:Name="DetailsDirectors" TextWrapping="Wrap" Foreground="#D3D9ED"/>
+                                    <TextBlock x:Name="DetailsCast" TextWrapping="Wrap" LineHeight="24" Foreground="#D3D9ED"/>
+                                </StackPanel>
+                            </StackPanel>
+                        </Grid>
+                    </ScrollViewer>
                     <TextBlock x:Name="Status" Grid.Row="2" Foreground="#FFBA89" TextWrapping="Wrap"
                                Margin="24,0,24,16" AutomationProperties.LiveSetting="Polite" Visibility="Collapsed"/>
                 </Grid>

@@ -20,6 +20,27 @@ public static class ClientKeys {
     struct Point { public int X, Y; }
     [DllImport("user32")] static extern bool ScreenToClient(IntPtr hwnd, ref Point point);
     [DllImport("user32")] static extern IntPtr ChildWindowFromPointEx(IntPtr hwnd, Point point, uint flags);
+    [DllImport("user32")] static extern bool GetPhysicalCursorPos(out Point point);
+    [DllImport("user32")] static extern bool SetPhysicalCursorPos(int x, int y);
+    [DllImport("user32")] static extern IntPtr WindowFromPhysicalPoint(Point point);
+    [DllImport("user32")] static extern IntPtr GetAncestor(IntPtr hwnd, uint flags);
+    [DllImport("user32")] static extern void mouse_event(uint flags, int dx, int dy, uint data, UIntPtr extra);
+    public static void Hover(IntPtr window, int x, int y, Action check) {
+        Point before, after;
+        var target = WindowFromPhysicalPoint(new Point { X = x, Y = y });
+        if (GetAncestor(target, 2) != window ||
+            !GetPhysicalCursorPos(out before) || !SetPhysicalCursorPos(x - 2, y))
+            throw new InvalidOperationException("Cannot hover over the test window at " + x + "," + y);
+        try {
+            // Moving the cursor alone does not reliably deliver PointerEntered to WinUI.
+            mouse_event(1, 2, 0, 0, UIntPtr.Zero);
+            check();
+        }
+        finally {
+            if (GetPhysicalCursorPos(out after) && Math.Abs(after.X - x) < 12 && after.Y == y)
+                SetPhysicalCursorPos(before.X, before.Y);
+        }
+    }
     public static int HitTest(IntPtr window, int x, int y) {
         var point = new Point { X = x, Y = y };
         if (!ScreenToClient(window, ref point)) throw new InvalidOperationException("Cannot convert window coordinates.");

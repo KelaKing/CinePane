@@ -103,7 +103,8 @@ public sealed partial class MainWindow : Window
         Brand.Visibility = width < 600 && client != null ? Visibility.Collapsed : Visibility.Visible;
         Account.Visibility = width < 720 ? Visibility.Collapsed : Visibility.Visible;
         Search.PlaceholderText = width < 540 ? "搜索电影" : "搜索此媒体库";
-        Search.Visibility = AccountButton.Visibility = client == null ? Visibility.Collapsed : Visibility.Visible;
+        AccountButton.Visibility = client == null ? Visibility.Collapsed : Visibility.Visible;
+        Search.Visibility = LibraryView.Visibility;
 
         // Recalculate after layout even when re-login restores controls at their previous size.
         HomeHeader.LayoutUpdated -= OnHeaderLayoutUpdated;
@@ -126,7 +127,8 @@ public sealed partial class MainWindow : Window
             return new((int)Math.Round(origin.X * scale), (int)Math.Round(origin.Y * scale),
                 (int)Math.Round(control.ActualWidth * scale), (int)Math.Round(control.ActualHeight * scale));
         }
-        input.SetRegionRects(NonClientRegionKind.Passthrough, [Bounds(Search), Bounds(AccountButton)]);
+        input.SetRegionRects(NonClientRegionKind.Passthrough, Search.Visibility == Visibility.Visible
+            ? [Bounds(Search), Bounds(AccountButton)] : [Bounds(AccountButton)]);
     }
 
     private void OnMoviesLoaded(object sender, RoutedEventArgs e)
@@ -179,6 +181,7 @@ public sealed partial class MainWindow : Window
     private void TryLoadMore()
     {
         if (closing || current != null || pending != null || loadingMore != null || moreFailed || client == null ||
+            LibraryView.Visibility != Visibility.Visible ||
             movieScroll == null || movies.Count == 0 || movies.Count >= totalMovies ||
             movieScroll.ScrollableHeight - movieScroll.VerticalOffset > movieScroll.ViewportHeight) return;
         var next = LoadMoreAsync();
@@ -358,9 +361,9 @@ public sealed partial class MainWindow : Window
         accounts = [];
         Account.Text = client.UserName;
         Connection.Text = $"{client.UserName}\n{new Uri(ServerAddress.Text).Authority}\nJellyfin {client.Version}";
-        UpdateHomeHeader();
         LoginView.Visibility = Visibility.Collapsed;
         LibraryView.Visibility = Visibility.Visible;
+        UpdateHomeHeader();
         await LoadLibrariesAsync(ct);
     });
 
@@ -390,12 +393,14 @@ public sealed partial class MainWindow : Window
         movies.Clear();
         totalMovies = 0;
         Account.Text = Connection.Text = Username.Text = search = Search.Text = "";
-        UpdateHomeHeader();
         EmptyPanel.Visibility = Visibility.Collapsed;
         LibraryTitle.Text = PageLabel.Text = EmptyState.Text = "";
         Remember.IsChecked = true;
         LoginView.Visibility = Visibility.Visible;
         LibraryView.Visibility = Visibility.Collapsed;
+        DetailsView.Visibility = Visibility.Collapsed;
+        DetailsView.DataContext = null;
+        UpdateHomeHeader();
         if (forget && key != null) LoginVault.Remove(key);
         RefreshAccounts();
     }
@@ -446,8 +451,10 @@ public sealed partial class MainWindow : Window
     private async void OnPosterChanged(FrameworkElement sender, DataContextChangedEventArgs args)
     {
         var image = (Image)sender;
-        if (args.NewValue is not MediaItem movie || movie.ImageTags?.Primary is not { Length: > 0 } tag ||
-            client is not { } connection || posters == null)
+        bool backdrop = image == Backdrop;
+        var movie = args.NewValue as MediaItem;
+        string? tag = backdrop ? movie?.BackdropImageTags?.FirstOrDefault() : movie?.ImageTags?.Primary;
+        if (movie == null || string.IsNullOrEmpty(tag) || client is not { } connection || posters == null)
         {
             image.Tag = null;
             image.Source = null;
@@ -466,10 +473,10 @@ public sealed partial class MainWindow : Window
             try
             {
                 if (!ReferenceEquals(image.Tag, request)) return;
-                var bytes = await connection.GetPosterAsync(movie.Id, tag, ct);
+                var bytes = await connection.GetImageAsync(movie.Id, tag, backdrop, ct);
                 ct.ThrowIfCancellationRequested();
                 using var stream = new MemoryStream(bytes).AsRandomAccessStream();
-                var bitmap = new BitmapImage { DecodePixelWidth = 320 };
+                var bitmap = new BitmapImage { DecodePixelWidth = backdrop ? 1600 : 320 };
                 await bitmap.SetSourceAsync(stream);
                 if (!ct.IsCancellationRequested && ReferenceEquals(image.Tag, request)) image.Source = bitmap;
             }
@@ -478,7 +485,7 @@ public sealed partial class MainWindow : Window
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
         catch (Exception ex) when (ex is IOException or COMException or ArgumentException)
         {
-            Trace.TraceWarning($"无法载入海报：{ex.Message}");
+            Trace.TraceWarning($"无法载入影片图片：{ex.Message}");
         }
         finally
         {
@@ -515,19 +522,88 @@ public sealed partial class MainWindow : Window
     private async void OnRefresh(object sender, RoutedEventArgs e) =>
         await RunAsync("正在刷新媒体库…", ct => libraries.Length == 0 ? LoadLibrariesAsync(ct) : LoadMoviesAsync(ct));
 
-    private async void OnMovie(object sender, ItemClickEventArgs e) =>
+    private void OnCoverEntered(object sender, PointerRoutedEventArgs e) =>
+        ((Grid)((Border)sender).FindName("PlayOverlay")).Visibility = Visibility.Visible;
+
+    private void OnCoverExited(object sender, PointerRoutedEventArgs e) =>
+        ((Grid)((Border)sender).FindName("PlayOverlay")).Visibility = Visibility.Collapsed;
+
+    private async void OnMovie(object sender, ItemClickEventArgs e)
+    {
+        await RunAsync("正在读取电影详情…", async ct =>
+        {
+            CancelLoadMore();
+            var movie = await client!.GetMovieAsync(((MediaItem)e.ClickedItem).Id, ct);
+            ct.ThrowIfCancellationRequested();
+            ShowDetails(movie);
+            LibraryView.Visibility = Visibility.Collapsed;
+            DetailsView.Visibility = Visibility.Visible;
+            DetailsView.ChangeView(null, 0, null, true);
+            UpdateHomeHeader();
+        });
+        if (!closing && DetailsView.Visibility == Visibility.Visible) DetailsPlay.Focus(FocusState.Programmatic);
+    }
+
+    private void ShowDetails(MediaItem movie)
+    {
+        DetailsView.DataContext = movie;
+        DetailsTitle.Text = movie.Name;
+        DetailsMetadata.Text = movie.Description
+            + (string.IsNullOrWhiteSpace(movie.OfficialRating) ? "" : $"  ·  {movie.OfficialRating}")
+            + (movie.CommunityRating is double rating ? $"  ·  ★ {rating:0.0}" : "");
+        DetailsPlayLabel.Text = movie.Resume.Length > 0 ? movie.Resume : "播放";
+        DetailsOverview.Text = string.IsNullOrWhiteSpace(movie.Overview) ? "暂无剧情简介。" : movie.Overview;
+        SetOptionalText(DetailsGenres, string.Join("  /  ", movie.Genres ?? []));
+
+        var people = movie.People ?? [];
+        var directors = people.Where(p => p.Type == "Director").Select(p => p.Name);
+        var actors = people.Where(p => p.Type == "Actor").Take(10)
+            .Select(p => string.IsNullOrWhiteSpace(p.Role) ? p.Name : $"{p.Name} 饰 {p.Role}");
+        SetOptionalText(DetailsDirectors, string.Join("、", directors), "导演：");
+        SetOptionalText(DetailsCast, string.Join("  ·  ", actors), "主演：");
+        Credits.Visibility = DetailsDirectors.Visibility == Visibility.Visible || DetailsCast.Visibility == Visibility.Visible
+            ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private static void SetOptionalText(TextBlock block, string text, string prefix = "")
+    {
+        block.Visibility = string.IsNullOrWhiteSpace(text) ? Visibility.Collapsed : Visibility.Visible;
+        block.Text = prefix + text;
+    }
+
+    private void OnHomeKey(object sender, KeyRoutedEventArgs e)
+    {
+        if (e.Key != VirtualKey.Escape || DetailsView.Visibility != Visibility.Visible || pending != null) return;
+        e.Handled = true;
+        OnDetailsBack(sender, e);
+    }
+
+    private void OnDetailsBack(object sender, RoutedEventArgs e)
+    {
+        DetailsView.Visibility = Visibility.Collapsed;
+        DetailsView.DataContext = null;
+        Status.Visibility = Visibility.Collapsed;
+        LibraryView.Visibility = Visibility.Visible;
+        UpdateHomeHeader();
+        ScheduleLoadMore();
+    }
+
+    private async void OnPlayMovie(object sender, RoutedEventArgs e)
+    {
+        var movie = (MediaItem)((Button)sender).DataContext;
         await RunAsync("正在获取直放源…", async ct =>
         {
             CancelLoadMore();
-            var session = await client!.PrepareAsync((MediaItem)e.ClickedItem, ct);
+            var session = await client!.PrepareAsync(movie, ct);
             if (ct.IsCancellationRequested)
             {
                 session.Input.Dispose();
                 ct.ThrowIfCancellationRequested();
             }
-            playingMovieId = ((MediaItem)e.ClickedItem).Id;
+            playingMovieId = movie.Id;
             await NavigateAsync(new PlayerPage(AppWindow, remote: session));
         });
+    }
 
     private void ShowError(string message)
     {
@@ -549,8 +625,10 @@ public sealed partial class MainWindow : Window
             await RunAsync("正在刷新续播进度…", async ct =>
             {
                 var movie = await client.GetMovieAsync(playingMovieId!, ct);
+                ct.ThrowIfCancellationRequested();
                 int index = movies.ToList().FindIndex(item => item.Id == movie.Id);
                 if (index >= 0) movies[index] = movie;
+                if (DetailsView.Visibility == Visibility.Visible) ShowDetails(movie);
             });
         playingMovieId = null;
     }
