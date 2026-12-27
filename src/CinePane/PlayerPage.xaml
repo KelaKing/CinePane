@@ -6,8 +6,8 @@
     <Grid x:Name="Root" Background="Black" Loaded="OnLoaded" PointerMoved="OnPointerMoved">
         <SwapChainPanel x:Name="Video" IsHitTestVisible="False" />
         <Grid Background="Transparent" DoubleTapped="OnVideoDoubleTapped"/>
-        <Grid x:Name="Header" VerticalAlignment="Top" Padding="18,14,18,38" ColumnSpacing="12"
-              ColumnDefinitions="Auto,*,Auto,Auto" RowDefinitions="Auto,Auto">
+        <Grid x:Name="Header" VerticalAlignment="Top" ColumnSpacing="12"
+              ColumnDefinitions="Auto,*,Auto" RowDefinitions="Auto,Auto">
             <Grid.Background>
                 <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
                     <GradientStop Color="#F0080B15" Offset="0"/>
@@ -29,14 +29,7 @@
                     AutomationProperties.Name="播放信息与快捷键" ToolTipService.ToolTip="播放信息与快捷键 (I)">
                 <FontIcon Glyph="&#xE946;" FontSize="17"/>
             </Button>
-            <Button x:Name="OpenButton" Grid.Column="3" Background="#800E1220" IsEnabled="False"
-                    Click="OnOpen" CornerRadius="9" Padding="12,8">
-                <StackPanel Orientation="Horizontal" Spacing="8">
-                    <FontIcon Glyph="&#xE8E5;" FontSize="15"/>
-                    <TextBlock Text="打开视频"/>
-                </StackPanel>
-            </Button>
-            <StackPanel x:Name="Details" Grid.Row="1" Grid.ColumnSpan="4" Visibility="Collapsed"
+            <StackPanel x:Name="Details" Grid.Row="1" Grid.ColumnSpan="3" Visibility="Collapsed"
                         Spacing="5" Background="#E6101321" Padding="14,10" CornerRadius="10"
                         HorizontalAlignment="Left" Margin="0,10,0,0">
                 <TextBlock x:Name="Stats" Text="正在初始化 D3D11…" FontSize="12" TextWrapping="Wrap" Foreground="#FFCA9F"/>

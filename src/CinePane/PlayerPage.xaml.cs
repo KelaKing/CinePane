@@ -29,7 +29,6 @@ public sealed partial class PlayerPage : Page
 {
     private readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromMilliseconds(100) };
     private readonly AppWindow window;
-    private readonly string? localFile;
     private readonly PlaybackSession? remote;
     private Player? player;
     private IPanelNative? panel;
@@ -39,15 +38,12 @@ public sealed partial class PlayerPage : Page
     private long seekAfter, hideAfter, feedbackUntil;
 
     internal event EventHandler? BackRequested;
-    internal event RoutedEventHandler? OpenRequested;
     internal JellyfinException? Failure { get; private set; }
     internal bool IsRemote => remote != null;
-    private bool IsSample => remote == null && localFile == null;
 
-    internal PlayerPage(AppWindow window, string? localFile = null, PlaybackSession? remote = null)
+    internal PlayerPage(AppWindow window, PlaybackSession? remote = null)
     {
         this.window = window;
-        this.localFile = localFile;
         this.remote = remote;
         InitializeComponent();
         Video.SizeChanged += OnSurfaceChanged;
@@ -65,13 +61,22 @@ public sealed partial class PlayerPage : Page
     private void OnSurfaceChanged(object sender, object args)
     {
         if (Video.ActualWidth <= 0 || Video.ActualHeight <= 0) return;
+        UpdateHeaderPadding();
         player?.Resize(MeasureSurface());
+    }
+
+    private void UpdateHeaderPadding()
+    {
+        double top = window.Presenter.Kind == AppWindowPresenterKind.FullScreen
+            ? 14 : Math.Max(14, window.TitleBar.Height / Video.CompositionScaleY);
+        Header.Padding = new Thickness(18, top, 18, 38);
     }
 
     private void OnLoaded(object sender, RoutedEventArgs e)
     {
         Root.Loaded -= OnLoaded;
         if (closing) return;
+        UpdateHeaderPadding();
         Focus(FocusState.Programmatic);
         ShowControls();
         try
@@ -80,9 +85,8 @@ public sealed partial class PlayerPage : Page
             player = new Player(MeasureSurface(), remote?.Input);
             panel.SetSwapChain(player.SwapChain);
             player.Resize(MeasureSurface());
-            OpenButton.IsEnabled = true;
             timer.Start();
-            if (remote == null) LoadLocal();
+            if (remote == null) LoadSample();
             else
             {
                 MediaTitle.Text = $"{remote.Title}  ·  Direct Play";
@@ -95,25 +99,23 @@ public sealed partial class PlayerPage : Page
             or NotSupportedException or InvalidOperationException or ArgumentException)
         {
             ReleasePlayer();
-            OpenButton.IsEnabled = false;
             Stats.Text = "播放器初始化失败";
             PlayerFailed($"启动失败 (0x{error.HResult:X8})：{error.Message}");
         }
     }
 
-    private void OnOpen(object sender, RoutedEventArgs e) => OpenRequested?.Invoke(this, e);
     private void OnBack(object sender, RoutedEventArgs e) => BackRequested?.Invoke(this, EventArgs.Empty);
 
-    private void LoadLocal()
+    private void LoadSample()
     {
-        string path = localFile ?? Path.Combine(AppContext.BaseDirectory, "Assets", "Lagoon.mkv");
+        string path = Path.Combine(AppContext.BaseDirectory, "Assets", "Lagoon.mkv");
         if (!File.Exists(path))
         {
-            ShowError($"无法访问 {path}，请重新选择视频。");
+            ShowError($"无法访问测试片：{path}");
             return;
         }
-        MediaTitle.Text = IsSample ? "暮色海湾   /   测试片" : Path.GetFileName(path);
-        Send("loadfile", path, "replace", "-1", IsSample ? "loop-file=inf,pause=no,sid=1" : "loop-file=no,pause=no,sid=auto");
+        MediaTitle.Text = "暮色海湾   /   测试片";
+        Send("loadfile", path, "replace", "-1", "loop-file=inf,pause=no,sid=1");
     }
 
     private void Send(params string[] args)
@@ -142,7 +144,7 @@ public sealed partial class PlayerPage : Page
         if (player is not { } p) return;
         if (p.RenderError is { } failure)
         {
-            OpenButton.IsEnabled = PlayButton.IsEnabled = MuteButton.IsEnabled = false;
+            PlayButton.IsEnabled = MuteButton.IsEnabled = false;
             Timeline.IsEnabled = CaptionButton.IsEnabled = VolumeSlider.IsEnabled = false;
             RewindButton.IsEnabled = ForwardButton.IsEnabled = false;
             ReleasePlayer();
@@ -173,7 +175,7 @@ public sealed partial class PlayerPage : Page
         PlayIcon.Glyph = p.Paused || !p.Loaded ? "\uE768" : "\uE769";
         VolumeIcon.Glyph = p.Muted || p.Volume == 0 ? "\uE74F" : "\uE767";
         AutomationProperties.SetName(MuteButton, p.Muted ? "取消静音" : "静音");
-        string track = IsSample ? p.Subtitle switch { "1" => "中文", "2" => "English", _ => p.Subtitle } : p.Subtitle;
+        string track = remote == null ? p.Subtitle switch { "1" => "中文", "2" => "English", _ => p.Subtitle } : p.Subtitle;
         CaptionText.Text = $"字幕 · {track}";
         CaptionText.Visibility = Root.ActualWidth < 625 ? Visibility.Collapsed : Visibility.Visible;
         VolumeLabel.Visibility = Root.ActualWidth < 540 ? Visibility.Collapsed : Visibility.Visible;

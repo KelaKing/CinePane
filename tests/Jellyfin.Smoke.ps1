@@ -33,6 +33,7 @@ $null = $server.AddScript({
     $otherUser = [guid]::NewGuid().ToString('N')
     $library = [guid]::NewGuid().ToString('N')
     $secondLibrary = [guid]::NewGuid().ToString('N')
+    $archiveIds = @(1..39 | ForEach-Object { [guid]::NewGuid().ToString('N') })
     $source = 'fixture+source'
     function Reply($obj) {
         $res.ContentType = 'application/json'
@@ -76,9 +77,20 @@ $null = $server.AddScript({
                 if ($query['parentId'] -notin $library,$secondLibrary -or $query['includeItemTypes'] -ne 'Movie') { throw 'Wrong library filter' }
                 $s.Search = $query['searchTerm']
                 $s.Offset = [int]$query['startIndex']
+                if ($s.Search -eq 'no results') {
+                    Reply @{Items=@(); TotalRecordCount=0}
+                    break
+                }
                 if ($query['parentId'] -eq $secondLibrary) {
                     $s.Library = 'Archive'
-                    Reply @{Items=@($item); TotalRecordCount=41}
+                    $items = @($item)
+                    if ($s.Offset -eq 0) {
+                        for ($i = 0; $i -lt $archiveIds.Count; $i++) {
+                            $items += @{Id=$archiveIds[$i]; Name="Archive movie $i with a long title for layout testing"
+                                        ProductionYear=2020; RunTimeTicks=54000000000L}
+                        }
+                    }
+                    Reply @{Items=$items; TotalRecordCount=41}
                     break
                 }
                 $s.Library = 'Movies'
@@ -180,21 +192,106 @@ function Open-Movie {
     (Get-Movie).GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
 }
 
+function Invoke-AccountAction([string]$id) {
+    Invoke-Button 'AccountButton'
+    Wait-For 'account menu' { (Find-Control $id).Current.IsEnabled }
+    Invoke-Button $id
+}
+
+function Assert-TitleSearch {
+    $box = (Find-Control 'Search').Current.BoundingRectangle
+    $account = (Find-Control 'AccountButton').Current.BoundingRectangle
+    $scale = $account.Height / 40
+    $y = $box.Top + $box.Height / 2
+    if ($box.IsEmpty -or $box.Width -lt 100 * $scale -or $box.Right -gt $account.Left -or
+        $y -lt $account.Top -or $y -gt $account.Bottom -or $box.Bottom -gt (Find-Control 'RefreshButton').Current.BoundingRectangle.Top) {
+        throw "Search does not fit in the title bar: search=$box account=$account"
+    }
+    # UI Automation can focus an edit even when the window consumes mouse input as a drag.
+    foreach ($x in ($box.Left + 8 * $scale), ($box.Right - 16 * $scale), ($account.Left + $account.Width / 2)) {
+        if ([ClientKeys]::HitTest($app.MainWindowHandle, $x, $y) -ne 1) { throw "Title bar control is not clickable at $x,$y" }
+    }
+    if ([ClientKeys]::HitTest($app.MainWindowHandle, ($account.Right + 20 * $scale), $y) -ne 2) {
+        throw 'No drag region between account menu and caption buttons'
+    }
+}
+
+function Assert-LibraryLayout([bool]$compact, [double]$scale) {
+    $picker = Find-Control $(if ($compact) { 'CompactPicker' } else { 'LibraryPicker' })
+    if (!$picker -or $picker.Current.IsOffscreen) { throw 'Expected library navigation is not visible' }
+    $hidden = Find-Control $(if ($compact) { 'LibraryPicker' } else { 'CompactPicker' })
+    if ($hidden -and !$hidden.Current.IsOffscreen) { throw 'Both library navigation modes are visible' }
+    $bounds = $window.Current.BoundingRectangle
+    foreach ($id in 'AccountButton', 'Search', 'RefreshButton', 'PreviousPage', 'NextPage') {
+        $control = Find-Control $id
+        if (!$control -or $control.Current.IsOffscreen) { throw "$id is not visible" }
+        $rect = $control.Current.BoundingRectangle
+        if ($rect.IsEmpty -or $rect.Width -le 0 -or $rect.Left -lt $bounds.Left -or $rect.Right -gt $bounds.Right + 1 -or
+            $rect.Top -lt $bounds.Top -or $rect.Bottom -gt $bounds.Bottom + 1) { throw "$id is outside the window" }
+    }
+    Assert-TitleSearch
+    $list = Find-Control 'Movies'
+    if ($list.GetCurrentPattern([Windows.Automation.ScrollPattern]::Pattern).Current.HorizontallyScrollable) {
+        throw 'Poster grid scrolls horizontally'
+    }
+    Wait-For 'poster layout' {
+        $cards = $list.FindAll([Windows.Automation.TreeScope]::Descendants,
+            [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty,
+                [Windows.Automation.ControlType]::ListItem))
+        if ($cards.Count -lt 2) { return $false }
+        $a = $cards[0].Current.BoundingRectangle
+        $b = $cards[1].Current.BoundingRectangle
+        [Math]::Abs($a.Top - $b.Top) -lt 4 * $scale -and $b.Left -gt $a.Left
+    }
+    $items = $list.FindAll([Windows.Automation.TreeScope]::Descendants,
+        [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty,
+            [Windows.Automation.ControlType]::ListItem))
+    $first = $items[0].Current.BoundingRectangle
+    $row = @($items | Where-Object { [Math]::Abs($_.Current.BoundingRectangle.Top - $first.Top) -lt 4 * $scale })
+    if ($row.Count -lt 2) {
+        $rects = @($items | Select-Object -First 4 | ForEach-Object { $_.Current.BoundingRectangle.ToString() })
+        throw "Poster grid did not retain at least two columns: list=$($list.Current.BoundingRectangle), items=$($rects -join '; ')"
+    }
+    foreach ($item in $row) {
+        $rect = $item.Current.BoundingRectangle
+        if ($rect.Width -lt 120 * $scale -or $rect.Width -gt 230 * $scale -or
+            $rect.Right -gt $list.Current.BoundingRectangle.Right + 1) { throw 'Poster cards have invalid responsive widths' }
+    }
+    if (!$compact) {
+        $poster = $items[0].FindFirst([Windows.Automation.TreeScope]::Descendants,
+            [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::AutomationIdProperty, 'Poster'))
+        if (!$poster) { throw 'Poster image is not accessible' }
+        Wait-For 'poster image layout' { !$poster.Current.BoundingRectangle.IsEmpty }
+        $image = $poster.Current.BoundingRectangle
+        if ($image.Height -le 0 -or [Math]::Abs($image.Width / $image.Height - 2 / 3) -gt 0.01) {
+            throw "Responsive poster did not retain its 2:3 aspect ratio: image=$image"
+        }
+    }
+}
+
 try {
     $listener.Start()
     $job = $server.BeginInvoke()
     Start-Client $Exe
+    Wait-For 'centered login form' {
+        $form = (Find-Control 'ServerAddress').Current.BoundingRectangle
+        $bounds = $window.Current.BoundingRectangle
+        [Math]::Abs(($form.Left + $form.Right - $bounds.Left - $bounds.Right) / 2) -lt 3
+    }
+    if (Find-Control 'Search') { throw 'Search is visible before login' }
     Connect-Mock
+    Assert-TitleSearch
     Wait-For 'authenticated poster' { $state.Posters -gt 0 }
-    Invoke-Button 'SwitchButton'
+    Invoke-AccountAction 'SwitchButton'
     Connect-Mock 'second'
+    Assert-TitleSearch
     Stop-Client
     Start-Client $Exe
     Wait-For 'restore most recent account' {
         $state.Restores -eq 1 -and (Find-Control 'Account').Current.Name -like 'Second*' -and (Get-Movie)
     }
     if ($state.Logouts -ne 0) { throw 'Switch or close signed out a remembered account' }
-    Invoke-Button 'LogoutButton'
+    Invoke-AccountAction 'LogoutButton'
     Wait-For 'preserve other account' { (Find-Control 'RestoreButton').Current.IsEnabled }
     Invoke-Button 'RestoreButton'
     Wait-For 'restore original account' {
@@ -202,13 +299,33 @@ try {
     }
     Write-Host 'Restored last account and retained first account after sign-out.'
 
-    $window.GetCurrentPattern([Windows.Automation.TransformPattern]::Pattern).Resize(1420, 880)
+    $transform = $window.GetCurrentPattern([Windows.Automation.TransformPattern]::Pattern)
+    $transform.Move(40, 40)
+    $scale = (Find-Control 'AccountButton').Current.BoundingRectangle.Height / 40
+    $transform.Resize(960 * $scale, 560 * $scale)
     Wait-For 'library sidebar' { Find-Control 'LibraryPicker' }
     $entries = (Find-Control 'LibraryPicker').FindAll([Windows.Automation.TreeScope]::Descendants,
         [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty,
             [Windows.Automation.ControlType]::ListItem))
     $entries[1].GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
     Wait-For 'second library' { $state.Library -eq 'Archive' -and (Find-Control 'NextPage').Current.IsEnabled }
+    Assert-LibraryLayout $false $scale
+    foreach ($width in 780, 450) {
+        $transform.Resize($width * $scale, 560 * $scale)
+        Wait-For 'compact library navigation' { Find-Control 'CompactPicker' }
+        Assert-LibraryLayout $true $scale
+    }
+    $compact = Find-Control 'CompactPicker'
+    $compact.SetFocus()
+    [ClientKeys]::Press($app.MainWindowHandle, 0x26)
+    Wait-For 'compact library switch' { $state.Library -eq 'Movies' -and (Get-Movie) }
+    $compact.SetFocus()
+    [ClientKeys]::Press($app.MainWindowHandle, 0x28)
+    Wait-For 'compact library selection sync' { $state.Library -eq 'Archive' -and (Find-Control 'NextPage').Current.IsEnabled }
+    $transform.Resize(960 * $scale, 560 * $scale)
+    Wait-For 'restore library sidebar' { Find-Control 'LibraryPicker' }
+    Assert-LibraryLayout $false $scale
+    Write-Host 'Verified responsive poster columns, compact navigation, title-bar search and drag regions.'
     $search = (Find-Control 'Search').FindFirst([Windows.Automation.TreeScope]::Descendants,
         [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty,
             [Windows.Automation.ControlType]::Edit))
@@ -216,6 +333,18 @@ try {
     $search.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue('film & tv')
     [ClientKeys]::Press($app.MainWindowHandle, 0x0D)
     Wait-For 'escaped movie search' { $state.Search -eq 'film & tv' -and (Find-Control 'NextPage').Current.IsEnabled }
+    $search.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue('no results')
+    [ClientKeys]::Press($app.MainWindowHandle, 0x0D)
+    Wait-For 'empty search result' {
+        $state.Search -eq 'no results' -and !(Get-Movie) -and
+            (Find-Control 'EmptyState').Current.Name -match '^\u6ca1\u6709\u627e\u5230\u5339\u914d\u7684\u7535\u5f71\u3002$' -and
+            !(Find-Control 'NextPage').Current.IsEnabled
+    }
+    $search.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue('')
+    Wait-For 'clear search resets results' { !$state.Search -and !$state.Offset -and (Get-Movie) }
+    $search.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue('film & tv')
+    [ClientKeys]::Press($app.MainWindowHandle, 0x0D)
+    Wait-For 'search after empty state' { $state.Search -eq 'film & tv' -and (Find-Control 'NextPage').Current.IsEnabled }
     Invoke-Button 'NextPage'
     Wait-For 'search pagination' { $state.Search -eq 'film & tv' -and $state.Offset -eq 40 -and (Get-Movie) }
     $entries[0].GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
@@ -223,6 +352,7 @@ try {
     Write-Host 'Verified libraries, posters, search and pagination.'
     Open-Movie
     Wait-For 'player' { (Find-Control 'InfoButton').Current.IsEnabled }
+    if (Find-Control 'Search') { throw 'Search is visible during playback' }
     Invoke-Button 'InfoButton'
     Wait-For 'first playback' {
         $state.Starts -eq 1 -and (Find-Control 'Timeline').Current.IsEnabled -and
@@ -239,6 +369,7 @@ try {
     $first = $state.Session
     Invoke-Button 'BackButton'
     Wait-For 'stop before library' { $state.Stops -eq 1 -and (Get-Movie) }
+    Assert-TitleSearch
     if ([Math]::Abs($state.Position / 1e7 - $SeekTo) -ge 0.15) { throw 'Wrong stop position' }
     Open-Movie
     Wait-For 'new session' { $state.Starts -eq 2 -and (Find-Control 'Timeline').Current.IsEnabled }
@@ -277,10 +408,12 @@ try {
     $state.Mode = 'expired'
     Invoke-Button 'RefreshButton'
     Wait-For 'expired login' { (Find-Control 'LoginButton').Current.IsEnabled }
+    if (Find-Control 'Search') { throw 'Search is visible after login expiration' }
     $state.Mode = 'play'
     $state.Position = 0L
     if (Find-Control 'RestoreButton') { throw 'Expired account still available' }
     Connect-Mock -temporary
+    Assert-TitleSearch
     Open-Movie
     Wait-For 'playback before close' { $state.Starts -eq 3 }
     Stop-Client

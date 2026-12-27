@@ -6,13 +6,14 @@ using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
 using CinePane.Jellyfin;
+using Microsoft.UI.Input;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media.Imaging;
-using Microsoft.Windows.Storage.Pickers;
+using Windows.Graphics;
 using Windows.System;
 using Windows.UI;
 
@@ -31,7 +32,7 @@ public sealed partial class MainWindow : Window
     private CancellationTokenSource? posters;
     private CancellationTokenSource? pending;
     private Task operation = Task.CompletedTask;
-    private bool closing, navigating, picking;
+    private bool closing, navigating;
 
     public MainWindow()
     {
@@ -45,9 +46,11 @@ public sealed partial class MainWindow : Window
     private void ConfigureTitleBar()
     {
         var titleBar = AppWindow.TitleBar;
-        var background = Color.FromArgb(255, 16, 18, 30);
+        var background = Color.FromArgb(255, 22, 25, 32);
 
-        titleBar.ExtendsContentIntoTitleBar = true;
+        ExtendsContentIntoTitleBar = true;
+        SetTitleBar(HomeHeader);
+        titleBar.PreferredHeightOption = TitleBarHeightOption.Tall;
         titleBar.IconShowOptions = IconShowOptions.HideIconAndSystemMenu;
         titleBar.BackgroundColor = background;
         titleBar.InactiveBackgroundColor = background;
@@ -73,13 +76,60 @@ public sealed partial class MainWindow : Window
 
     private void OnSizeChanged(object sender, SizeChangedEventArgs e)
     {
-        bool narrow = e.NewSize.Width < 720;
+        bool narrow = e.NewSize.Width < 840;
         Sidebar.Visibility = LibraryTitle.Visibility = narrow ? Visibility.Collapsed : Visibility.Visible;
         CompactPicker.Visibility = narrow ? Visibility.Visible : Visibility.Collapsed;
+        LibraryContent.Margin = narrow ? new Thickness(16, 18, 16, 12) : new Thickness(24, 22, 24, 16);
+        UpdateHomeHeader();
         if (AppWindow.Presenter is not OverlappedPresenter presenter || Root.XamlRoot == null) return;
         double scale = Root.XamlRoot.RasterizationScale;
         presenter.PreferredMinimumWidth = (int)Math.Ceiling(450 * scale);
         presenter.PreferredMinimumHeight = (int)Math.Ceiling(340 * scale);
+    }
+
+    private void UpdateHomeHeader()
+    {
+        if (current != null || Root.XamlRoot == null) return;
+        double width = Root.ActualWidth;
+        double inset = AppWindow.TitleBar.RightInset / Root.XamlRoot.RasterizationScale;
+        HomeHeader.Padding = new Thickness(width < 840 ? 12 : 24, 0, inset, 0);
+        Brand.Visibility = width < 600 && client != null ? Visibility.Collapsed : Visibility.Visible;
+        Account.Visibility = width < 720 ? Visibility.Collapsed : Visibility.Visible;
+        Search.PlaceholderText = width < 540 ? "搜索电影" : "搜索此媒体库";
+        Search.Visibility = AccountButton.Visibility = client == null ? Visibility.Collapsed : Visibility.Visible;
+
+        // Recalculate after layout even when re-login restores controls at their previous size.
+        HomeHeader.LayoutUpdated -= OnHeaderLayoutUpdated;
+        HomeHeader.LayoutUpdated += OnHeaderLayoutUpdated;
+    }
+
+    private void OnHeaderLayoutUpdated(object? sender, object e)
+    {
+        HomeHeader.LayoutUpdated -= OnHeaderLayoutUpdated;
+        var input = InputNonClientPointerSource.GetForWindowId(AppWindow.Id);
+        if (client == null || current != null || Root.XamlRoot == null)
+        {
+            input.ClearRegionRects(NonClientRegionKind.Passthrough);
+            return;
+        }
+        double scale = Root.XamlRoot.RasterizationScale;
+        RectInt32 Bounds(FrameworkElement control)
+        {
+            var origin = control.TransformToVisual(Root).TransformPoint(default);
+            return new((int)Math.Round(origin.X * scale), (int)Math.Round(origin.Y * scale),
+                (int)Math.Round(control.ActualWidth * scale), (int)Math.Round(control.ActualHeight * scale));
+        }
+        input.SetRegionRects(NonClientRegionKind.Passthrough, [Bounds(Search), Bounds(AccountButton)]);
+    }
+
+    private void OnMoviesSizeChanged(object sender, SizeChangedEventArgs e) => UpdatePosterLayout();
+
+    private void UpdatePosterLayout()
+    {
+        if (Movies.ItemsPanelRoot is not ItemsWrapGrid panel || Movies.ActualWidth <= 24) return;
+        double width = Movies.ActualWidth - 24;
+        int columns = Math.Max(2, (int)Math.Round(width / 180, MidpointRounding.AwayFromZero));
+        panel.ItemWidth = Math.Floor(width / columns);
     }
 
     private Task RunAsync(string description, Func<CancellationToken, Task> action)
@@ -194,7 +244,9 @@ public sealed partial class MainWindow : Window
             if (client != connection) connection.Dispose();
         }
         accounts = [];
-        Account.Text = $"{client.UserName}  ·  {new Uri(ServerAddress.Text).Authority}  ·  Jellyfin {client.Version}";
+        Account.Text = client.UserName;
+        Connection.Text = $"{client.UserName}\n{new Uri(ServerAddress.Text).Authority}\nJellyfin {client.Version}";
+        UpdateHomeHeader();
         LoginView.Visibility = Visibility.Collapsed;
         LibraryView.Visibility = Visibility.Visible;
         await LoadLibrariesAsync(ct);
@@ -205,6 +257,7 @@ public sealed partial class MainWindow : Window
 
     private Task DisconnectAsync(bool forget) => RunAsync("正在断开连接…", async ct =>
     {
+        AccountMenu.Hide();
         try
         {
             if (forget || accountKey == null) await client!.LogoutAsync(ct);
@@ -221,7 +274,9 @@ public sealed partial class MainWindow : Window
         accountKey = null;
         libraries = [];
         LibraryPicker.ItemsSource = CompactPicker.ItemsSource = Movies.ItemsSource = null;
-        Account.Text = Username.Text = search = Search.Text = "";
+        Account.Text = Connection.Text = Username.Text = search = Search.Text = "";
+        UpdateHomeHeader();
+        EmptyPanel.Visibility = Visibility.Collapsed;
         LibraryTitle.Text = PageLabel.Text = EmptyState.Text = "";
         PreviousPage.IsEnabled = NextPage.IsEnabled = false;
         Remember.IsChecked = true;
@@ -250,12 +305,15 @@ public sealed partial class MainWindow : Window
         PageLabel.Text = "";
         PreviousPage.IsEnabled = NextPage.IsEnabled = false;
         EmptyState.Text = index < 0 ? "没有可访问的媒体库。" : "点击刷新，重新载入电影。";
+        EmptyPanel.Visibility = Visibility.Visible;
         if (index < 0) return;
         var page = await client!.GetMoviesAsync(libraries[index], start, search, ct);
         ct.ThrowIfCancellationRequested();
         posters = new CancellationTokenSource();
         Movies.ItemsSource = page.Items;
+        UpdatePosterLayout();
         EmptyState.Text = page.Items.Length > 0 ? "" : search.Length > 0 ? "没有找到匹配的电影。" : "此媒体库中没有可显示的电影。";
+        EmptyPanel.Visibility = page.Items.Length > 0 ? Visibility.Collapsed : Visibility.Visible;
         PreviousPage.IsEnabled = offset > 0;
         NextPage.IsEnabled = offset + page.Items.Length < page.TotalRecordCount;
         if (page.Items.Length != 0)
@@ -345,27 +403,6 @@ public sealed partial class MainWindow : Window
             await NavigateAsync(new PlayerPage(AppWindow, remote: session));
         });
 
-    private async void OnOpen(object sender, RoutedEventArgs e)
-    {
-        if (closing || navigating || picking) return;
-        picking = true;
-        var origin = current;
-        try
-        {
-            var picker = new FileOpenPicker(AppWindow.Id);
-            foreach (string ext in new[] { ".mkv", ".mp4", ".mov", ".webm", ".avi", ".m4v", ".ts", ".m2ts" })
-                picker.FileTypeFilter.Add(ext);
-            var file = await picker.PickSingleFileAsync();
-            if (file != null && !closing && origin == current)
-                await NavigateAsync(new PlayerPage(AppWindow, file.Path));
-        }
-        catch (Exception ex) when (ex is COMException or UnauthorizedAccessException or IOException or ArgumentException)
-        {
-            if (!closing) ShowError($"无法选择视频：{ex.Message}");
-        }
-        finally { picking = false; }
-    }
-
     private void ShowError(string message)
     {
         if (current != null)
@@ -400,7 +437,6 @@ public sealed partial class MainWindow : Window
             if (current != null)
             {
                 current.BackRequested -= OnBack;
-                current.OpenRequested -= OnOpen;
                 await current.StopAsync();
                 Root.Children.Remove(current);
             }
@@ -408,12 +444,17 @@ public sealed partial class MainWindow : Window
             current = next;
             Status.Visibility = Visibility.Collapsed;
             Home.Visibility = current == null ? Visibility.Visible : Visibility.Collapsed;
+            SetTitleBar(current == null ? HomeHeader : null);
+            AppWindow.TitleBar.PreferredHeightOption = current == null ? TitleBarHeightOption.Tall : TitleBarHeightOption.Standard;
             if (current != null)
             {
+                var input = InputNonClientPointerSource.GetForWindowId(AppWindow.Id);
+                input.ClearRegionRects(NonClientRegionKind.Caption);
+                input.ClearRegionRects(NonClientRegionKind.Passthrough);
                 current.BackRequested += OnBack;
-                current.OpenRequested += OnOpen;
                 Root.Children.Add(current);
             }
+            else UpdateHomeHeader();
             if (previous?.Failure is { } error) HandleFailure(error);
         }
         finally { navigating = false; }

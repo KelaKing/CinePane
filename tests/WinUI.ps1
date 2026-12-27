@@ -15,6 +15,19 @@ public static class ClientKeys {
     [DllImport("user32")] static extern uint GetWindowThreadProcessId(IntPtr hwnd, IntPtr process);
     [DllImport("user32")] static extern bool GetGUIThreadInfo(uint thread, ref GuiThreadInfo info);
     [DllImport("user32")] static extern bool PostMessage(IntPtr hwnd, uint msg, int key, int data);
+    [DllImport("user32")] static extern IntPtr SendMessage(IntPtr hwnd, uint msg, IntPtr wParam, IntPtr lParam);
+    [StructLayout(LayoutKind.Sequential)]
+    struct Point { public int X, Y; }
+    [DllImport("user32")] static extern bool ScreenToClient(IntPtr hwnd, ref Point point);
+    [DllImport("user32")] static extern IntPtr ChildWindowFromPointEx(IntPtr hwnd, Point point, uint flags);
+    public static int HitTest(IntPtr window, int x, int y) {
+        var point = new Point { X = x, Y = y };
+        if (!ScreenToClient(window, ref point)) throw new InvalidOperationException("Cannot convert window coordinates.");
+        // The XAML content and non-client drag regions have separate input windows.
+        var target = ChildWindowFromPointEx(window, point, 7);
+        if (target == IntPtr.Zero) throw new InvalidOperationException("Point is outside the test window.");
+        return SendMessage(target, 0x84, IntPtr.Zero, new IntPtr((y << 16) | (x & 0xffff))).ToInt32();
+    }
     public static void Press(IntPtr window, int key) {
         var info = new GuiThreadInfo { size = Marshal.SizeOf(typeof(GuiThreadInfo)) };
         var thread = GetWindowThreadProcessId(window, IntPtr.Zero);
