@@ -62,6 +62,6 @@ internal sealed class PlaybackSession(JellyfinClient client, RangeInput input, s
             ReportError = null;
         }
         catch (JellyfinException ex) { ReportError = ex; }
-        catch (OperationCanceledException) { ReportError = new JellyfinException("播放进度同步超时。"); }
+        catch (OperationCanceledException) { ReportError = new JellyfinException("Playback progress sync timed out."); }
     }
 }

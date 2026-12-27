@@ -25,13 +25,13 @@
                                 <TextBlock x:Name="Brand" Text="{x:Bind Title}" FontSize="20" FontWeight="SemiBold"
                                            VerticalAlignment="Center"/>
                             </StackPanel>
-                            <AutoSuggestBox x:Name="Search" Grid.Column="1" QueryIcon="Find" PlaceholderText="搜索此媒体库"
+                            <AutoSuggestBox x:Name="Search" Grid.Column="1" QueryIcon="Find" PlaceholderText="Search this library"
                                             MaxWidth="480" VerticalAlignment="Center" Visibility="Collapsed"
-                                            AutomationProperties.Name="搜索电影" ToolTipService.ToolTip="输入电影名称，按 Enter 搜索"
+                                            AutomationProperties.Name="Search movies" ToolTipService.ToolTip="Enter a movie name and press Enter to search"
                                             QuerySubmitted="OnSearch" TextChanged="OnSearchChanged"/>
                             <Button x:Name="AccountButton" Grid.Column="2" Visibility="Collapsed"
                                     Style="{StaticResource OverlayButton}" Height="40" MaxWidth="180"
-                                    AutomationProperties.Name="账号菜单" ToolTipService.ToolTip="管理 Jellyfin 账号">
+                                    AutomationProperties.Name="Account menu" ToolTipService.ToolTip="Manage Jellyfin account">
                                 <StackPanel Orientation="Horizontal" Spacing="8">
                                     <FontIcon Glyph="&#xE77B;" FontSize="16" Foreground="#FFBA89"/>
                                     <TextBlock x:Name="Account" MaxWidth="112" TextTrimming="CharacterEllipsis"/>
@@ -40,14 +40,14 @@
                                 <Button.Flyout>
                                     <Flyout x:Name="AccountMenu" Placement="BottomEdgeAlignedRight">
                                         <StackPanel Width="260" Spacing="12">
-                                            <TextBlock Text="当前连接" FontWeight="SemiBold"/>
+                                            <TextBlock Text="Current connection" FontWeight="SemiBold"/>
                                             <TextBlock x:Name="Connection" Foreground="{StaticResource HomeMutedBrush}"
                                                        FontSize="12" TextWrapping="Wrap"/>
                                             <Border Height="1" Background="{StaticResource HomeBorderBrush}"/>
-                                            <Button x:Name="SwitchButton" Content="切换 / 添加账号" Click="OnSwitch"
+                                            <Button x:Name="SwitchButton" Content="Switch / Add account" Click="OnSwitch"
                                                     HorizontalAlignment="Stretch" HorizontalContentAlignment="Left"
                                                     Style="{StaticResource OverlayButton}"/>
-                                            <Button x:Name="LogoutButton" Content="退出登录" Click="OnLogout"
+                                            <Button x:Name="LogoutButton" Content="Sign out" Click="OnLogout"
                                                     HorizontalAlignment="Stretch" HorizontalContentAlignment="Left"
                                                     Style="{StaticResource OverlayButton}"/>
                                         </StackPanel>
@@ -64,29 +64,29 @@
                                 Background="#1B1F29" BorderBrush="{StaticResource HomeBorderBrush}" BorderThickness="1">
                             <StackPanel Spacing="18">
                                 <StackPanel Spacing="8" Margin="0,0,0,6">
-                                    <TextBlock Text="连接你的媒体库" FontWeight="SemiBold" FontSize="28"/>
-                                    <TextBlock Text="登录 Jellyfin，发现好电影，继续上次的精彩。"
+                                    <TextBlock Text="Connect your media library" FontWeight="SemiBold" FontSize="28"/>
+                                    <TextBlock Text="Sign in to Jellyfin, discover great movies, and resume watching."
                                                Foreground="{StaticResource HomeMutedBrush}" TextWrapping="Wrap"/>
                                 </StackPanel>
                                 <Grid x:Name="SavedPanel" ColumnDefinitions="*,Auto,Auto" ColumnSpacing="6"
                                       Background="#0CFFFFFF" CornerRadius="10" Padding="10" Visibility="Collapsed">
-                                    <ComboBox x:Name="AccountPicker" AutomationProperties.Name="已保存的账号"
+                                    <ComboBox x:Name="AccountPicker" AutomationProperties.Name="Saved account"
                                               HorizontalAlignment="Stretch" MaxDropDownHeight="260"/>
-                                    <Button x:Name="RestoreButton" Grid.Column="1" Content="登录" Click="OnRestore"/>
+                                    <Button x:Name="RestoreButton" Grid.Column="1" Content="Sign in" Click="OnRestore"/>
                                     <Button Grid.Column="2" x:Name="ForgetButton" Click="OnForget"
-                                            AutomationProperties.Name="移除所选账号" ToolTipService.ToolTip="从此设备移除所选账号">
+                                            AutomationProperties.Name="Remove selected account" ToolTipService.ToolTip="Remove the selected account from this device">
                                         <FontIcon Glyph="&#xE74D;" FontSize="14"/>
                                     </Button>
                                 </Grid>
-                                <TextBox x:Name="ServerAddress" Header="服务器地址" Text="http://localhost:8096"
+                                <TextBox x:Name="ServerAddress" Header="Server address" Text="http://localhost:8096"
                                          PlaceholderText="https://example.org/jellyfin" InputScope="Url"/>
-                                <TextBox x:Name="Username" Header="用户名" IsSpellCheckEnabled="False"/>
-                                <PasswordBox x:Name="Password" Header="密码" KeyDown="OnPasswordKey"/>
-                                <CheckBox x:Name="Remember" IsChecked="True" Content="记住此账号，下次自动登录"
-                                          ToolTipService.ToolTip="仅将登录令牌保存在 Windows 凭据保管箱，不保存密码。"/>
-                                <Button x:Name="LoginButton" Content="连接并登录" Click="OnLogin" Height="44" CornerRadius="8"
+                                <TextBox x:Name="Username" Header="Username" IsSpellCheckEnabled="False"/>
+                                <PasswordBox x:Name="Password" Header="Password" KeyDown="OnPasswordKey"/>
+                                <CheckBox x:Name="Remember" IsChecked="True" Content="Remember this account and sign in automatically"
+                                          ToolTipService.ToolTip="Save only the login token in Windows Credential Manager. Passwords are not saved."/>
+                                <Button x:Name="LoginButton" Content="Connect and sign in" Click="OnLogin" Height="44" CornerRadius="8"
                                         HorizontalAlignment="Stretch" Style="{StaticResource AccentButtonStyle}"/>
-                                <TextBlock Text="凭据由 Windows 安全保存，不保存密码。"
+                                <TextBlock Text="Credentials are securely saved by Windows. Passwords are not saved."
                                            FontSize="12" Foreground="{StaticResource HomeMutedBrush}"
                                            TextWrapping="Wrap" HorizontalAlignment="Center"/>
                             </StackPanel>
@@ -97,9 +97,9 @@
                         <Grid x:Name="Sidebar" RowDefinitions="Auto,*" Width="208" RowSpacing="16"
                               Background="#151820" BorderBrush="{StaticResource HomeBorderBrush}"
                               BorderThickness="0,0,1,0" Padding="12,24,12,20">
-                            <TextBlock Text="媒体库" FontSize="12" Foreground="{StaticResource HomeMutedBrush}"
+                            <TextBlock Text="Libraries" FontSize="12" Foreground="{StaticResource HomeMutedBrush}"
                                        Margin="14,0" FontWeight="SemiBold"/>
-                            <ListView x:Name="LibraryPicker" Grid.Row="1" AutomationProperties.Name="媒体库"
+                            <ListView x:Name="LibraryPicker" Grid.Row="1" AutomationProperties.Name="Libraries"
                                       SelectionChanged="OnLibraryChanged" SingleSelectionFollowsFocus="False">
                                 <ListView.ItemContainerStyle>
                                     <Style TargetType="ListViewItem">
@@ -126,18 +126,18 @@
                                 <StackPanel Spacing="4">
                                     <TextBlock x:Name="LibraryTitle" FontSize="28" FontWeight="SemiBold"
                                                TextTrimming="CharacterEllipsis"/>
-                                    <ComboBox x:Name="CompactPicker" AutomationProperties.Name="选择媒体库"
-                                              MinWidth="156" MaxWidth="320" PlaceholderText="选择媒体库"
+                                    <ComboBox x:Name="CompactPicker" AutomationProperties.Name="Select library"
+                                              MinWidth="156" MaxWidth="320" PlaceholderText="Select library"
                                               Visibility="Collapsed" SelectionChanged="OnLibraryChanged"/>
                                 </StackPanel>
                                 <Button Grid.Column="1" x:Name="RefreshButton" Click="OnRefresh"
                                         Style="{StaticResource HomeIconButton}" VerticalAlignment="Center"
-                                        AutomationProperties.Name="刷新" ToolTipService.ToolTip="刷新媒体库">
+                                        AutomationProperties.Name="Refresh" ToolTipService.ToolTip="Refresh library">
                                     <FontIcon Glyph="&#xE72C;" FontSize="17"/>
                                 </Button>
                             </Grid>
                             <Grid Grid.Row="1">
-                                <GridView x:Name="Movies" AutomationProperties.Name="电影" SelectionMode="None"
+                                <GridView x:Name="Movies" AutomationProperties.Name="Movies" SelectionMode="None"
                                           IsItemClickEnabled="True" ItemClick="OnMovie" Loaded="OnMoviesLoaded"
                                           SizeChanged="OnMoviesSizeChanged"
                                           Padding="0,0,12,0" ScrollViewer.HorizontalScrollMode="Disabled"
@@ -177,7 +177,7 @@
                                                         <Grid>
                                                             <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center" Spacing="12">
                                                                 <FontIcon Glyph="&#xE8B2;" FontSize="32" Foreground="#71809E"/>
-                                                                <TextBlock Text="暂无海报" FontSize="12" Foreground="{StaticResource HomeMutedBrush}"/>
+                                                                <TextBlock Text="No poster" FontSize="12" Foreground="{StaticResource HomeMutedBrush}"/>
                                                             </StackPanel>
                                                             <Image Stretch="UniformToFill" DataContextChanged="OnPosterChanged"
                                                                    AutomationProperties.AutomationId="Poster" AutomationProperties.Name="{x:Bind Name}"/>
@@ -195,7 +195,7 @@
                                                                          Foreground="#FFBA89" Background="Transparent"/>
                                                             <Grid x:Name="PlayOverlay" Visibility="Collapsed" Background="#66080B15">
                                                                 <Button AutomationProperties.AutomationId="QuickPlay"
-                                                                        AutomationProperties.Name="直接播放" ToolTipService.ToolTip="直接播放"
+                                                                        AutomationProperties.Name="Play directly" ToolTipService.ToolTip="Play directly"
                                                                         Click="OnPlayMovie" Style="{StaticResource AccentButtonStyle}"
                                                                         Width="52" Height="52" CornerRadius="26" Padding="0"
                                                                         HorizontalAlignment="Center" VerticalAlignment="Center">
@@ -215,7 +215,7 @@
                                             IsHitTestVisible="False" Margin="20" Spacing="12" Visibility="Collapsed">
                                     <FontIcon Glyph="&#xE8B2;" FontSize="40" Foreground="#71809E"/>
                                     <TextBlock x:Name="EmptyState" TextWrapping="Wrap" TextAlignment="Center" FontSize="18"/>
-                                    <TextBlock Text="试试更换媒体库、清除搜索，或刷新。" FontSize="12" TextAlignment="Center"
+                                    <TextBlock Text="Try another library, clear the search, or refresh." FontSize="12" TextAlignment="Center"
                                                TextWrapping="Wrap" Foreground="{StaticResource HomeMutedBrush}"/>
                                 </StackPanel>
                             </Grid>
@@ -251,10 +251,10 @@
                             </Grid>
                             <StackPanel MaxWidth="1120" Padding="32,16,32,36" Spacing="22">
                                 <Button x:Name="DetailsBack" Click="OnDetailsBack" Style="{StaticResource OverlayButton}"
-                                        ToolTipService.ToolTip="返回媒体库 (Esc)">
+                                        ToolTipService.ToolTip="Back to library (Esc)">
                                     <StackPanel Orientation="Horizontal" Spacing="10">
                                         <FontIcon Glyph="&#xE72B;" FontSize="16"/>
-                                        <TextBlock Text="返回媒体库"/>
+                                        <TextBlock Text="Back to library"/>
                                     </StackPanel>
                                 </Button>
                                 <Grid ColumnDefinitions="Auto,*" ColumnSpacing="32">
@@ -281,7 +281,7 @@
                                 </Grid>
                                 <StackPanel x:Name="Credits" BorderBrush="{StaticResource HomeBorderBrush}"
                                             BorderThickness="0,1,0,0" Padding="0,20,0,0" Spacing="12">
-                                    <TextBlock Text="演职人员" FontSize="20" FontWeight="SemiBold"/>
+                                    <TextBlock Text="Cast and crew" FontSize="20" FontWeight="SemiBold"/>
                                     <TextBlock x:Name="DetailsDirectors" TextWrapping="Wrap" Foreground="#D3D9ED"/>
                                     <TextBlock x:Name="DetailsCast" TextWrapping="Wrap" LineHeight="24" Foreground="#D3D9ED"/>
                                 </StackPanel>
@@ -298,7 +298,7 @@
                     <StackPanel Spacing="18" MaxWidth="300">
                         <ProgressRing x:Name="Spinner" IsActive="False"/>
                         <TextBlock x:Name="Operation" TextWrapping="Wrap" TextAlignment="Center"/>
-                        <Button x:Name="CancelButton" Content="取消" Click="OnCancel" HorizontalAlignment="Center"/>
+                        <Button x:Name="CancelButton" Content="Cancel" Click="OnCancel" HorizontalAlignment="Center"/>
                     </StackPanel>
                 </Border>
             </Grid>

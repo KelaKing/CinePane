@@ -431,7 +431,7 @@ try {
         [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty,
             [Windows.Automation.ControlType]::ListItem))
     $entries[1].GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
-    Wait-For 'second library' { $state.Library -eq 'Archive' -and (Find-Control 'PageLabel').Current.Name -match '^\u7535\u5f71   40 / 81$' }
+    Wait-For 'second library' { $state.Library -eq 'Archive' -and (Find-Control 'PageLabel').Current.Name -match '^Movies   40 / 81$' }
     Assert-LibraryLayout $false $scale
     foreach ($width in 820, 800) {
         $transform.Resize($width * $scale, 560 * $scale)
@@ -444,7 +444,7 @@ try {
     Wait-For 'compact library switch' { $state.Library -eq 'Movies' -and (Get-Movie) }
     $compact.SetFocus()
     [ClientKeys]::Press($app.MainWindowHandle, 0x28)
-    Wait-For 'compact library selection sync' { $state.Library -eq 'Archive' -and (Find-Control 'PageLabel').Current.Name -match '^\u7535\u5f71   40 / 81$' }
+    Wait-For 'compact library selection sync' { $state.Library -eq 'Archive' -and (Find-Control 'PageLabel').Current.Name -match '^Movies   40 / 81$' }
     $transform.Resize(960 * $scale, 560 * $scale)
     Wait-For 'restore library sidebar' { Find-Control 'LibraryPicker' }
     Assert-LibraryLayout $false $scale
@@ -455,33 +455,33 @@ try {
     $search.SetFocus()
     $search.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue('film & tv')
     [ClientKeys]::Press($app.MainWindowHandle, 0x0D)
-    Wait-For 'escaped movie search' { $state.Search -eq 'film & tv' -and (Find-Control 'PageLabel').Current.Name -match '^\u7535\u5f71   40 / 81$' }
+    Wait-For 'escaped movie search' { $state.Search -eq 'film & tv' -and (Find-Control 'PageLabel').Current.Name -match '^Movies   40 / 81$' }
     $search.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue('no results')
     [ClientKeys]::Press($app.MainWindowHandle, 0x0D)
     Wait-For 'empty search result' {
         $state.Search -eq 'no results' -and !(Get-Movie) -and
-            (Find-Control 'EmptyState').Current.Name -match '^\u6ca1\u6709\u627e\u5230\u5339\u914d\u7684\u7535\u5f71\u3002$'
+            (Find-Control 'EmptyState').Current.Name -match '^No matching movies found.$'
     }
     $search.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue('')
     Wait-For 'clear search resets results' { !$state.Search -and !$state.Offset -and (Get-Movie) }
     $search.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue('film & tv')
     [ClientKeys]::Press($app.MainWindowHandle, 0x0D)
-    Wait-For 'search after empty state' { $state.Search -eq 'film & tv' -and (Find-Control 'PageLabel').Current.Name -match '^\u7535\u5f71   40 / 81$' }
+    Wait-For 'search after empty state' { $state.Search -eq 'film & tv' -and (Find-Control 'PageLabel').Current.Name -match '^Movies   40 / 81$' }
     if ((Find-Control 'NextPage') -or (Find-Control 'PreviousPage')) { throw 'Manual pagination is visible' }
     $scroll = (Find-Control 'Movies').GetCurrentPattern([Windows.Automation.ScrollPattern]::Pattern)
     $state.FailMore = $true
     $scroll.SetScrollPercent(-1, 100)
     Wait-For 'load failure reported' { (Find-Control 'Status').Current.Name -match 'HTTP 503' }
-    if ((Find-Control 'PageLabel').Current.Name -notmatch '^\u7535\u5f71   40 / 81$') { throw 'Load failure lost existing movies' }
+    if ((Find-Control 'PageLabel').Current.Name -notmatch '^Movies   40 / 81$') { throw 'Load failure lost existing movies' }
     $scroll.SetScrollPercent(-1, 0)
     Wait-For 'scroll away before retry' { $scroll.Current.VerticalScrollPercent -eq 0 }
     $scroll.SetScrollPercent(-1, 100)
     Wait-For 'automatic second batch' { $state.Search -eq 'film & tv' -and $state.Offset -eq 40 -and
-        (Find-Control 'PageLabel').Current.Name -match '^\u7535\u5f71   80 / 81$' }
+        (Find-Control 'PageLabel').Current.Name -match '^Movies   80 / 81$' }
     $scroll.SetScrollPercent(-1, 0)
     Wait-For 'first batch retained' { (Get-Movie).Current.Name -match 'Fixture movie' }
     $scroll.SetScrollPercent(-1, 100)
-    Wait-For 'automatic final batch' { $state.Offset -eq 80 -and (Find-Control 'PageLabel').Current.Name -match '^\u7535\u5f71   81 / 81$' }
+    Wait-For 'automatic final batch' { $state.Offset -eq 80 -and (Find-Control 'PageLabel').Current.Name -match '^Movies   81 / 81$' }
     $scroll.SetScrollPercent(-1, 100)
     Wait-For 'last movie displayed' { (Get-Movie).Current.Name -match 'Archive movie 79' -or
         $null -ne (Find-Control 'Movies').FindFirst([Windows.Automation.TreeScope]::Descendants,
@@ -511,7 +511,7 @@ try {
     Invoke-Button 'InfoButton'
     Wait-For 'first playback' {
         $state.Starts -eq 1 -and (Find-Control 'Timeline').Current.IsEnabled -and
-            (Find-Control 'Stats').Current.Name -match '[1-9]\d* \u5e27'
+            (Find-Control 'Stats').Current.Name -match '[1-9]\d* frames presented'
     }
     Write-Host (Find-Control 'Stats').Current.Name
     Wait-For 'periodic progress' { $state.Progress -ge 1 -and $state.Latest.PositionTicks -gt 90000000 }
@@ -541,8 +541,8 @@ try {
     Wait-For 'natural end' { $state.Stops -eq 2 -and (Get-Movie) }
 
     $cases = [ordered]@{
-        remux = 'Direct Play'; redirect = '\u91cd\u5b9a\u5411'; network = 'HTTP 503'
-        disconnect = '\u89c6\u9891\u6d41'; delay = '\u53d6\u6d88'
+        remux = 'Direct Play'; redirect = 'Redirect blocked'; network = 'HTTP 503'
+        disconnect = 'video stream'; delay = 'Canceled'
     }
     foreach ($mode in $cases.Keys) {
         $state.Mode = $mode

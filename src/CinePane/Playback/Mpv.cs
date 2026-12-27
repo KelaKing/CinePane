@@ -106,7 +106,7 @@ internal static unsafe class Mpv
     internal static extern void mpv_render_context_free(nint renderer);
 
     internal static void RegisterStream(nint handle, GCHandle input) =>
-        Check(mpv_stream_cb_add_ro(handle, "jfmedia", GCHandle.ToIntPtr(input), &OpenStream), "注册媒体输入");
+        Check(mpv_stream_cb_add_ro(handle, "jfmedia", GCHandle.ToIntPtr(input), &OpenStream), "Register media input");
 
     private static IMediaInput Input(nint cookie) => (IMediaInput)GCHandle.FromIntPtr(cookie).Target!;
 

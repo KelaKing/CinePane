@@ -30,8 +30,8 @@ internal sealed unsafe class Player : IDisposable
     internal long Presented => Interlocked.Read(ref presented);
     internal volatile string? RenderError;
     internal string Api { get; private set; } = "";
-    internal string Decoder { get; private set; } = "等待解码";
-    internal string Subtitle { get; private set; } = "关";
+    internal string Decoder { get; private set; } = "Waiting for decoder";
+    internal string Subtitle { get; private set; } = "Off";
     internal double Position { get; private set; }
     internal double Duration { get; private set; }
     internal bool Paused { get; private set; }
@@ -51,10 +51,10 @@ internal sealed unsafe class Player : IDisposable
             uint version = mpv_client_api_version();
             Api = $"{version >> 16}.{version & 0xffff}";
             if ((version >> 16) != 2 || (version & 0xffff) < 6)
-                throw new NotSupportedException($"libmpv API {Api} 不适用，需要支持 D3D11 的 2.6 或更新的 2.x 版本。");
+                throw new NotSupportedException($"libmpv API {Api} is unsupported; use 2.6 or newer 2.x with D3D11 support.");
 
             handle = mpv_create();
-            if (handle == 0) throw new InvalidOperationException("无法创建 mpv 实例。");
+            if (handle == 0) throw new InvalidOperationException("Could not create the mpv instance.");
             Option("config", "no");
             Option("load-scripts", "no");
             Option("osc", "no");
@@ -69,7 +69,7 @@ internal sealed unsafe class Player : IDisposable
                 Option("sub-auto", "no");
                 Option("cache", "yes");
             }
-            Check(mpv_initialize(handle), "初始化 mpv");
+            Check(mpv_initialize(handle), "Initialize mpv");
             if (media != null)
             {
                 input = GCHandle.Alloc(media);
@@ -96,7 +96,7 @@ internal sealed unsafe class Player : IDisposable
             fixed (byte* api = "d3d11"u8)
             {
                 Param* init = stackalloc Param[] { new(ParamId.Api, api), new(ParamId.D3D11Device, &devicePtr), default };
-                Check(mpv_render_context_create(out renderer, handle, init), "创建 libmpv D3D11 渲染器");
+                Check(mpv_render_context_create(out renderer, handle, init), "Create the libmpv D3D11 renderer");
             }
             mpv_render_context_set_update_callback(renderer, notify, 0);
             thread.Start();
@@ -144,7 +144,7 @@ internal sealed unsafe class Player : IDisposable
         }
         catch (Exception ex) when (ex is SharpGenException or InvalidOperationException or COMException)
         {
-            RenderError = $"渲染中断 (0x{ex.HResult:X8})：{ex.Message}";
+            RenderError = $"Rendering interrupted (0x{ex.HResult:X8}): {ex.Message}";
         }
     }
 
@@ -153,7 +153,7 @@ internal sealed unsafe class Player : IDisposable
         using var texture = swap.GetBuffer<ID3D11Texture2D>(0);
         nint targetPtr = texture.NativePointer;
         Param* draw = stackalloc Param[] { new(ParamId.D3D11Target, &targetPtr), default };
-        Check(mpv_render_context_render(renderer, draw), "渲染视频");
+        Check(mpv_render_context_render(renderer, draw), "Render video");
         var result = swap.Present(1);
         result.CheckError();
         mpv_render_context_report_swap(renderer);
@@ -187,7 +187,7 @@ internal sealed unsafe class Player : IDisposable
             {
                 case EventId.None: return;
                 case EventId.Reply:
-                    Check(ev->Error, ev->UserData == 1 ? "打开视频" : "播放命令");
+                    Check(ev->Error, ev->UserData == 1 ? "Open video" : "Playback command");
                     break;
                 case EventId.Start:
                     Loaded = false;
@@ -204,14 +204,14 @@ internal sealed unsafe class Player : IDisposable
                     Loaded = false;
                     var end = (EndFile*)ev->Data;
                     Ended = end->Reason == 0;
-                    Check(end->Error, "播放失败");
-                    if (input.IsAllocated && !Ended) throw new InvalidOperationException("远程播放意外中断。");
+                    Check(end->Error, "Playback failed");
+                    if (input.IsAllocated && !Ended) throw new InvalidOperationException("Remote playback stopped unexpectedly.");
                     break;
                 case EventId.Property:
                     ReadProperty((Property*)ev->Data);
                     break;
-                case EventId.Overflow: throw new InvalidOperationException("mpv 事件队列已溢出。");
-                case EventId.Shutdown: throw new InvalidOperationException("mpv 已退出。");
+                case EventId.Overflow: throw new InvalidOperationException("The mpv event queue overflowed.");
+                case EventId.Shutdown: throw new InvalidOperationException("mpv has shut down.");
             }
         }
     }
@@ -227,8 +227,8 @@ internal sealed unsafe class Player : IDisposable
             case "volume" when p->Format == Mpv.Format.Double: Volume = *(double*)p->Data; break;
             case "time-pos" when p->Format == Mpv.Format.Double: Position = *(double*)p->Data; break;
             case "duration" when p->Format == Mpv.Format.Double: Duration = *(double*)p->Data; break;
-            case "hwdec-current": Decoder = text switch { null => "等待解码", "no" => "软件解码", _ => text }; break;
-            case "sid": Subtitle = text is null or "no" or "auto" ? "关" : text; break;
+            case "hwdec-current": Decoder = text switch { null => "Waiting for decoder", "no" => "Software decoding", _ => text }; break;
+            case "sid": Subtitle = text is null or "no" or "auto" ? "Off" : text; break;
         }
     }
 

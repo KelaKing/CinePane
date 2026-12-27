@@ -9,8 +9,8 @@ namespace CinePane.Jellyfin;
 
 internal sealed record SavedAccount(string Key, SavedLogin? Login)
 {
-    public string Label => Login == null ? "登录信息无效，请移除后重新登录" :
-        $"{Login.UserName ?? "已保存的账号"}  ·  {Login.Server}";
+    public string Label => Login == null ? "Invalid login information. Remove it and sign in again." :
+        $"{Login.UserName ?? "Saved account"}  ·  {Login.Server}";
 }
 
 internal static class LoginVault
@@ -24,7 +24,7 @@ internal static class LoginVault
         try { new PasswordVault().Add(new PasswordCredential(Resource, key, JsonSerializer.Serialize(login))); }
         catch (Exception ex) when (ex is COMException or UnauthorizedAccessException)
         {
-            throw new JellyfinException("无法写入 Windows 凭据保管箱，请取消记住登录后重试。");
+            throw new JellyfinException("Could not write to Windows Credential Manager. Turn off Remember this account and try again.");
         }
     }
 
@@ -54,7 +54,7 @@ internal static class LoginVault
         }
         catch (Exception ex) when (ex is COMException or UnauthorizedAccessException)
         {
-            throw new JellyfinException("无法读取 Windows 凭据保管箱，请手动登录。");
+            throw new JellyfinException("Could not read Windows Credential Manager. Sign in manually.");
         }
     }
 
@@ -68,7 +68,7 @@ internal static class LoginVault
         catch (Exception ex) when (ex.HResult == NotFound) { /* Already signed out on this device. */ }
         catch (Exception ex) when (ex is COMException or UnauthorizedAccessException)
         {
-            throw new JellyfinException("未能从 Windows 凭据保管箱删除登录，请在凭据管理器中移除。");
+            throw new JellyfinException("Could not delete the login from Windows Credential Manager. Remove it in Credential Manager.");
         }
     }
 }

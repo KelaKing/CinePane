@@ -99,8 +99,8 @@ public sealed partial class PlayerPage : Page
             or NotSupportedException or InvalidOperationException or ArgumentException)
         {
             ReleasePlayer();
-            Stats.Text = "播放器初始化失败";
-            PlayerFailed($"启动失败 (0x{error.HResult:X8})：{error.Message}");
+            Stats.Text = "Player initialization failed";
+            PlayerFailed($"Startup failed (0x{error.HResult:X8}): {error.Message}");
         }
     }
 
@@ -111,10 +111,10 @@ public sealed partial class PlayerPage : Page
         string path = Path.Combine(AppContext.BaseDirectory, "Assets", "Lagoon.mkv");
         if (!File.Exists(path))
         {
-            ShowError($"无法访问测试片：{path}");
+            ShowError($"Cannot access the test video: {path}");
             return;
         }
-        MediaTitle.Text = "暮色海湾   /   测试片";
+        MediaTitle.Text = "Twilight Bay   /   Test Video";
         Send("loadfile", path, "replace", "-1", "loop-file=inf,pause=no,sid=1");
     }
 
@@ -164,7 +164,7 @@ public sealed partial class PlayerPage : Page
             }
             if (p.Loaded) remote.Update(p.Position, p.Paused, p.Muted, p.Restarted);
             SyncWarning.Visibility = remote.ReportError == null ? Visibility.Collapsed : Visibility.Visible;
-            if (remote.ReportError != null) SyncWarning.Text = $"进度同步失败：{remote.ReportError.Message}";
+            if (remote.ReportError != null) SyncWarning.Text = $"Progress sync failed: {remote.ReportError.Message}";
         }
 
         long now = Environment.TickCount64;
@@ -174,15 +174,15 @@ public sealed partial class PlayerPage : Page
         PlayButton.IsEnabled = MuteButton.IsEnabled = CaptionButton.IsEnabled = VolumeSlider.IsEnabled = p.Loaded;
         PlayIcon.Glyph = p.Paused || !p.Loaded ? "\uE768" : "\uE769";
         VolumeIcon.Glyph = p.Muted || p.Volume == 0 ? "\uE74F" : "\uE767";
-        AutomationProperties.SetName(MuteButton, p.Muted ? "取消静音" : "静音");
-        string track = remote == null ? p.Subtitle switch { "1" => "中文", "2" => "English", _ => p.Subtitle } : p.Subtitle;
-        CaptionText.Text = $"字幕 · {track}";
+        AutomationProperties.SetName(MuteButton, p.Muted ? "Unmute" : "Mute");
+        string track = remote == null ? p.Subtitle switch { "1" => "Chinese", "2" => "English", _ => p.Subtitle } : p.Subtitle;
+        CaptionText.Text = $"Captions · {track}";
         CaptionText.Visibility = Root.ActualWidth < 625 ? Visibility.Collapsed : Visibility.Visible;
         VolumeLabel.Visibility = Root.ActualWidth < 540 ? Visibility.Collapsed : Visibility.Visible;
         if (Details.Visibility == Visibility.Visible)
         {
             var size = MeasureSurface();
-            Stats.Text = $"D3D11  ·  {p.Decoder}  ·  {size.Width} × {size.Height}  ·  {size.ScaleX:P0}  ·  已提交 {p.Presented} 帧  ·  API {p.Api}";
+            Stats.Text = $"D3D11  ·  {p.Decoder}  ·  {size.Width} × {size.Height}  ·  {size.ScaleX:P0}  ·  {p.Presented} frames presented  ·  API {p.Api}";
         }
         updating = true;
         try
@@ -231,7 +231,7 @@ public sealed partial class PlayerPage : Page
         if (updating || player?.Loaded != true) return;
         Send("set", "volume", e.NewValue.ToString("0", CultureInfo.InvariantCulture));
         if (player.Muted && e.NewValue > 0) Send("set", "mute", "no");
-        ShowFeedback($"音量   {e.NewValue:0}%");
+        ShowFeedback($"Volume   {e.NewValue:0}%");
     }
 
     private void SetControlsVisible(bool visible)
@@ -356,6 +356,6 @@ public sealed partial class PlayerPage : Page
         await Task.WhenAll(release, remote.StopAsync(Failure != null));
         remote.Input.Dispose();
         if (Failure == null && remote.ReportError is { } error)
-            Failure = new JellyfinException($"退出时未能同步进度：{error.Message}", error.Expired);
+            Failure = new JellyfinException($"Could not sync progress while exiting: {error.Message}", error.Expired);
     }
 }

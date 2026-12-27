@@ -39,7 +39,7 @@ internal sealed class RangeInput : IMediaInput, IDisposable
             response.Headers.AcceptRanges.Contains("bytes"))
             return headers.ContentLength.Value;
         response.Dispose();
-        throw new JellyfinException("服务器没有返回可定位的 HTTP 字节流，无法直放。");
+        throw new JellyfinException("The server did not return a seekable HTTP byte stream, so direct playback is unavailable.");
     }
 
     public long Seek(long offset)
@@ -65,19 +65,19 @@ internal sealed class RangeInput : IMediaInput, IDisposable
             if (response == null)
             {
                 response = open(position, cancellation.Token).GetAwaiter().GetResult();
-                if (CheckRange(response, position) != Length) throw new JellyfinException("播放期间媒体文件发生了变化。");
+                if (CheckRange(response, position) != Length) throw new JellyfinException("The media file changed during playback.");
             }
             int count = (int)Math.Min(Length - position, Math.Min(destination.Length, buffer.Length));
             int read = response.Content.ReadAsStream().ReadAsync(buffer.AsMemory(0, count), cancellation.Token)
                 .AsTask().GetAwaiter().GetResult();
-            if (read == 0) throw new JellyfinException("视频流提前中断，请检查网络后重试。");
+            if (read == 0) throw new JellyfinException("The video stream ended unexpectedly. Check the network and try again.");
             buffer.AsSpan(0, read).CopyTo(destination);
             position += read;
             return read;
         }
         catch (Exception ex) when (ex is IOException or HttpRequestException or OperationCanceledException or ObjectDisposedException)
         {
-            if (!cancelled) Error = ex as JellyfinException ?? new JellyfinException("视频流读取失败或超时，请检查网络。");
+            if (!cancelled) Error = ex as JellyfinException ?? new JellyfinException("The video stream could not be read or timed out. Check the network.");
             return -1;
         }
         finally { cancellation.CancelAfter(Timeout.Infinite); }

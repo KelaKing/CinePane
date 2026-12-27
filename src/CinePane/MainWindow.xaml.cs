@@ -102,7 +102,7 @@ public sealed partial class MainWindow : Window
         HomeHeader.Padding = new Thickness(width < 840 ? 12 : 24, 0, inset, 0);
         Brand.Visibility = width < 600 && client != null ? Visibility.Collapsed : Visibility.Visible;
         Account.Visibility = width < 720 ? Visibility.Collapsed : Visibility.Visible;
-        Search.PlaceholderText = width < 540 ? "搜索电影" : "搜索此媒体库";
+        Search.PlaceholderText = width < 540 ? "Search movies" : "Search this library";
         AccountButton.Visibility = client == null ? Visibility.Collapsed : Visibility.Visible;
         Search.Visibility = LibraryView.Visibility;
 
@@ -194,13 +194,13 @@ public sealed partial class MainWindow : Window
         loadingMore = request;
         if (moreErrorVisible) Status.Visibility = Visibility.Collapsed;
         moreErrorVisible = false;
-        PageLabel.Text = $"电影   {movies.Count} / {totalMovies}  ·  正在加载…";
+        PageLabel.Text = $"Movies   {movies.Count} / {totalMovies}  ·  Loading…";
         try
         {
             var page = await client!.GetMoviesAsync(libraries[LibraryPicker.SelectedIndex], movies.Count, search, request.Token);
             request.Token.ThrowIfCancellationRequested();
             if (page.Items.Length == 0 && movies.Count < page.TotalRecordCount)
-                throw new JellyfinException("服务器没有返回更多电影。");
+                throw new JellyfinException("The server returned no more movies.");
             totalMovies = page.TotalRecordCount;
             foreach (var movie in page.Items) movies.Add(movie);
             UpdateMovieCount();
@@ -214,7 +214,7 @@ public sealed partial class MainWindow : Window
                 UpdateMovieCount();
                 moreFailed = !ex.Expired;
                 moreErrorVisible = moreFailed;
-                HandleFailure(ex.Expired ? ex : new JellyfinException(ex.Message + " 向上滚动后再向下重试，或刷新媒体库。"));
+                HandleFailure(ex.Expired ? ex : new JellyfinException(ex.Message + " Scroll up and then down again, or refresh the library."));
             }
         }
         finally
@@ -236,7 +236,7 @@ public sealed partial class MainWindow : Window
     }
 
     private void UpdateMovieCount() =>
-        PageLabel.Text = movies.Count == 0 ? "" : $"电影   {movies.Count} / {totalMovies}";
+        PageLabel.Text = movies.Count == 0 ? "" : $"Movies   {movies.Count} / {totalMovies}";
 
     private void UpdatePosterLayout()
     {
@@ -264,7 +264,7 @@ public sealed partial class MainWindow : Window
         try { await action(request.Token); }
         catch (OperationCanceledException) when (request.IsCancellationRequested)
         {
-            if (!closing) ShowError("已取消。");
+            if (!closing) ShowError("Canceled.");
         }
         catch (JellyfinException ex) { HandleFailure(ex); }
         finally
@@ -326,13 +326,13 @@ public sealed partial class MainWindow : Window
         catch (JellyfinException ex) { ShowError(ex.Message); }
     }
 
-    private Task LoginAsync(SavedAccount? account = null) => RunAsync("正在连接 Jellyfin…", async ct =>
+    private Task LoginAsync(SavedAccount? account = null) => RunAsync("Connecting to Jellyfin…", async ct =>
     {
         string password = Password.Password;
         Password.Password = "";
         var saved = account?.Login;
-        if (account != null && saved == null) throw new JellyfinException("保存的登录无效，请移除后重新登录。");
-        if (saved == null && string.IsNullOrWhiteSpace(Username.Text)) throw new JellyfinException("请输入用户名。");
+        if (account != null && saved == null) throw new JellyfinException("The saved login is invalid. Remove it and sign in again.");
+        if (saved == null && string.IsNullOrWhiteSpace(Username.Text)) throw new JellyfinException("Enter a username.");
         var connection = new JellyfinClient(saved?.Server ?? ServerAddress.Text, saved?.DeviceId);
         try
         {
@@ -370,7 +370,7 @@ public sealed partial class MainWindow : Window
     private async void OnSwitch(object sender, RoutedEventArgs e) => await DisconnectAsync(forget: false);
     private async void OnLogout(object sender, RoutedEventArgs e) => await DisconnectAsync(forget: true);
 
-    private Task DisconnectAsync(bool forget) => RunAsync("正在断开连接…", async ct =>
+    private Task DisconnectAsync(bool forget) => RunAsync("Disconnecting…", async ct =>
     {
         AccountMenu.Hide();
         try
@@ -423,9 +423,9 @@ public sealed partial class MainWindow : Window
         totalMovies = 0;
         Movies.ItemsSource = movies;
         movieScroll?.ChangeView(null, 0, null, true);
-        LibraryTitle.Text = index < 0 ? "电影" : libraries[index].Name;
+        LibraryTitle.Text = index < 0 ? "Movies" : libraries[index].Name;
         PageLabel.Text = "";
-        EmptyState.Text = index < 0 ? "没有可访问的媒体库。" : "点击刷新，重新载入电影。";
+        EmptyState.Text = index < 0 ? "No accessible libraries." : "Click Refresh to reload movies.";
         EmptyPanel.Visibility = Visibility.Visible;
         if (index < 0) return;
         var page = await client!.GetMoviesAsync(libraries[index], 0, search, ct);
@@ -434,7 +434,7 @@ public sealed partial class MainWindow : Window
         totalMovies = page.TotalRecordCount;
         foreach (var movie in page.Items) movies.Add(movie);
         UpdatePosterLayout();
-        EmptyState.Text = page.Items.Length > 0 ? "" : search.Length > 0 ? "没有找到匹配的电影。" : "此媒体库中没有可显示的电影。";
+        EmptyState.Text = page.Items.Length > 0 ? "" : search.Length > 0 ? "No matching movies found." : "No movies to display in this library.";
         EmptyPanel.Visibility = page.Items.Length > 0 ? Visibility.Collapsed : Visibility.Visible;
         UpdateMovieCount();
     }
@@ -485,7 +485,7 @@ public sealed partial class MainWindow : Window
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
         catch (Exception ex) when (ex is IOException or COMException or ArgumentException)
         {
-            Trace.TraceWarning($"无法载入影片图片：{ex.Message}");
+            Trace.TraceWarning($"Could not load movie artwork: {ex.Message}");
         }
         finally
         {
@@ -497,7 +497,7 @@ public sealed partial class MainWindow : Window
     {
         int index = ((Selector)sender).SelectedIndex;
         if (index < 0 || client == null) return;
-        await RunAsync("正在读取电影…", ct =>
+        await RunAsync("Loading movies…", ct =>
         {
             LibraryPicker.SelectedIndex = CompactPicker.SelectedIndex = index;
             search = Search.Text = "";
@@ -513,14 +513,14 @@ public sealed partial class MainWindow : Window
         if (sender.Text.Length == 0 && search.Length > 0 && client != null) await SearchAsync("");
     }
 
-    private Task SearchAsync(string query) => RunAsync("正在搜索电影…", ct =>
+    private Task SearchAsync(string query) => RunAsync("Searching movies…", ct =>
     {
         search = query;
         return LoadMoviesAsync(ct);
     });
 
     private async void OnRefresh(object sender, RoutedEventArgs e) =>
-        await RunAsync("正在刷新媒体库…", ct => libraries.Length == 0 ? LoadLibrariesAsync(ct) : LoadMoviesAsync(ct));
+        await RunAsync("Refreshing library…", ct => libraries.Length == 0 ? LoadLibrariesAsync(ct) : LoadMoviesAsync(ct));
 
     private void OnCoverEntered(object sender, PointerRoutedEventArgs e) =>
         ((Grid)((Border)sender).FindName("PlayOverlay")).Visibility = Visibility.Visible;
@@ -530,7 +530,7 @@ public sealed partial class MainWindow : Window
 
     private async void OnMovie(object sender, ItemClickEventArgs e)
     {
-        await RunAsync("正在读取电影详情…", async ct =>
+        await RunAsync("Loading movie details…", async ct =>
         {
             CancelLoadMore();
             var movie = await client!.GetMovieAsync(((MediaItem)e.ClickedItem).Id, ct);
@@ -551,16 +551,16 @@ public sealed partial class MainWindow : Window
         DetailsMetadata.Text = movie.Description
             + (string.IsNullOrWhiteSpace(movie.OfficialRating) ? "" : $"  ·  {movie.OfficialRating}")
             + (movie.CommunityRating is double rating ? $"  ·  ★ {rating:0.0}" : "");
-        DetailsPlayLabel.Text = movie.Resume.Length > 0 ? movie.Resume : "播放";
-        DetailsOverview.Text = string.IsNullOrWhiteSpace(movie.Overview) ? "暂无剧情简介。" : movie.Overview;
+        DetailsPlayLabel.Text = movie.Resume.Length > 0 ? movie.Resume : "Play";
+        DetailsOverview.Text = string.IsNullOrWhiteSpace(movie.Overview) ? "No overview available." : movie.Overview;
         SetOptionalText(DetailsGenres, string.Join("  /  ", movie.Genres ?? []));
 
         var people = movie.People ?? [];
         var directors = people.Where(p => p.Type == "Director").Select(p => p.Name);
         var actors = people.Where(p => p.Type == "Actor").Take(10)
-            .Select(p => string.IsNullOrWhiteSpace(p.Role) ? p.Name : $"{p.Name} 饰 {p.Role}");
-        SetOptionalText(DetailsDirectors, string.Join("、", directors), "导演：");
-        SetOptionalText(DetailsCast, string.Join("  ·  ", actors), "主演：");
+            .Select(p => string.IsNullOrWhiteSpace(p.Role) ? p.Name : $"{p.Name} as {p.Role}");
+        SetOptionalText(DetailsDirectors, string.Join(", ", directors), "Directed by:");
+        SetOptionalText(DetailsCast, string.Join("  ·  ", actors), "Cast:");
         Credits.Visibility = DetailsDirectors.Visibility == Visibility.Visible || DetailsCast.Visibility == Visibility.Visible
             ? Visibility.Visible : Visibility.Collapsed;
     }
@@ -591,7 +591,7 @@ public sealed partial class MainWindow : Window
     private async void OnPlayMovie(object sender, RoutedEventArgs e)
     {
         var movie = (MediaItem)((Button)sender).DataContext;
-        await RunAsync("正在获取直放源…", async ct =>
+        await RunAsync("Getting direct playback source…", async ct =>
         {
             CancelLoadMore();
             var session = await client!.PrepareAsync(movie, ct);
@@ -622,7 +622,7 @@ public sealed partial class MainWindow : Window
         var previous = current;
         await NavigateAsync(null);
         if (!closing && previous.IsRemote && previous.Failure == null && client != null)
-            await RunAsync("正在刷新续播进度…", async ct =>
+            await RunAsync("Refreshing resume progress…", async ct =>
             {
                 var movie = await client.GetMovieAsync(playingMovieId!, ct);
                 ct.ThrowIfCancellationRequested();
@@ -690,7 +690,7 @@ public sealed partial class MainWindow : Window
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(2));
             try { await client.LogoutAsync(deadline.Token); }
             catch (JellyfinException ex) { Trace.TraceWarning(ex.Message); }
-            catch (OperationCanceledException) { Trace.TraceWarning("临时登录退出超时。"); }
+            catch (OperationCanceledException) { Trace.TraceWarning("Temporary sign-out timed out."); }
         }
         client?.Dispose();
         sender.Closing -= OnClosing;

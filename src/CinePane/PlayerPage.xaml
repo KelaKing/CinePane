@@ -16,7 +16,7 @@
                 </LinearGradientBrush>
             </Grid.Background>
             <Button x:Name="BackButton" Style="{StaticResource OverlayButton}" Click="OnBack"
-                    AutomationProperties.Name="返回" ToolTipService.ToolTip="返回 (Esc)">
+                    AutomationProperties.Name="Back" ToolTipService.ToolTip="Back (Esc)">
                 <FontIcon Glyph="&#xE72B;" FontSize="17"/>
             </Button>
             <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
@@ -26,15 +26,15 @@
                            FontSize="12" TextWrapping="Wrap"/>
             </StackPanel>
             <Button x:Name="InfoButton" Grid.Column="2" Style="{StaticResource OverlayButton}" Click="OnInfo"
-                    AutomationProperties.Name="播放信息与快捷键" ToolTipService.ToolTip="播放信息与快捷键 (I)">
+                    AutomationProperties.Name="Playback info and shortcuts" ToolTipService.ToolTip="Playback info and shortcuts (I)">
                 <FontIcon Glyph="&#xE946;" FontSize="17"/>
             </Button>
             <StackPanel x:Name="Details" Grid.Row="1" Grid.ColumnSpan="3" Visibility="Collapsed"
                         Spacing="5" Background="#E6101321" Padding="14,10" CornerRadius="10"
                         HorizontalAlignment="Left" Margin="0,10,0,0">
-                <TextBlock x:Name="Stats" Text="正在初始化 D3D11…" FontSize="12" TextWrapping="Wrap" Foreground="#FFCA9F"/>
-                <TextBlock FontSize="12" TextWrapping="Wrap" Text="空格 / K  播放暂停    ← →  跳转 10 秒    0–9  定位百分比    ↑ ↓  音量 ±5%"/>
-                <TextBlock FontSize="12" TextWrapping="Wrap" Text="M  静音    C  字幕    F / F11  全屏    Esc  退出全屏或返回    I  收起信息"/>
+                <TextBlock x:Name="Stats" Text="Initializing D3D11…" FontSize="12" TextWrapping="Wrap" Foreground="#FFCA9F"/>
+                <TextBlock FontSize="12" TextWrapping="Wrap" Text="Space / K  Play or pause    ← →  Seek 10 seconds    0–9  Seek percentage    ↑ ↓  Volume ±5%"/>
+                <TextBlock FontSize="12" TextWrapping="Wrap" Text="M  Mute    C  Captions    F / F11  Full screen    Esc  Exit full screen or go back    I  Hide info"/>
             </StackPanel>
         </Grid>
         <Border x:Name="Feedback" Visibility="Collapsed" IsHitTestVisible="False" Background="#DC0C0F1B"
@@ -48,46 +48,48 @@
                     <TextBlock x:Name="Clock" Text="00:00 / 00:00" Margin="4,0" FontFamily="Consolas"/>
                     <TextBlock x:Name="Percent" Grid.Column="1" Foreground="#FFBA89" FontWeight="SemiBold" Margin="4,0"/>
                 </Grid>
-                <Slider x:Name="Timeline" AutomationProperties.Name="播放位置" IsEnabled="False" Margin="0,-6,0,-2"
+                <Slider x:Name="Timeline" AutomationProperties.Name="Playback position" IsEnabled="False" Margin="0,-6,0,-2"
                         Minimum="0" Maximum="1" StepFrequency="0.1" IsThumbToolTipEnabled="False"
                         ValueChanged="OnSeek" Height="30" Foreground="#FFBA89"
-                        ToolTipService.ToolTip="方向键 ← / → 跳转 10 秒，数字键 0–9 跳转到 0%–90%"/>
+                        ToolTipService.ToolTip="Arrow keys ← / → seek 10 seconds; number keys 0–9 seek to 0%–90%"/>
                 <Grid ColumnSpacing="4" ColumnDefinitions="Auto,Auto,Auto,*,Auto,Auto">
                     <Button x:Name="RewindButton" Style="{StaticResource OverlayButton}" IsEnabled="False"
-                            Click="OnRewind" AutomationProperties.Name="后退 10 秒" ToolTipService.ToolTip="后退 10 秒 (←)">
+                            Click="OnRewind" AutomationProperties.Name="Rewind 10 seconds" ToolTipService.ToolTip="Rewind 10 seconds (←)">
                         <TextBlock Text="−10s" FontFamily="Consolas"/>
                     </Button>
                     <Button x:Name="PlayButton" Background="#FFBA89" Foreground="#161422" IsEnabled="False"
                             Grid.Column="1" Width="42" Height="42" Padding="0" CornerRadius="21" Click="OnPlay"
-                            AutomationProperties.Name="播放或暂停" ToolTipService.ToolTip="播放或暂停 (空格 / K)">
+                            AutomationProperties.Name="Play or pause" ToolTipService.ToolTip="Play or pause (Space / K)">
                         <FontIcon x:Name="PlayIcon" Glyph="&#xE768;" FontSize="18"/>
                     </Button>
                     <Button x:Name="ForwardButton" Grid.Column="2" Style="{StaticResource OverlayButton}" IsEnabled="False"
-                            Click="OnForward" AutomationProperties.Name="前进 10 秒" ToolTipService.ToolTip="前进 10 秒 (→)">
+                            Click="OnForward" AutomationProperties.Name="Forward 10 seconds" ToolTipService.ToolTip="Forward 10 seconds (→)">
                         <TextBlock Text="+10s" FontFamily="Consolas"/>
                     </Button>
                     <Grid Grid.Column="3" ColumnDefinitions="Auto,*,Auto" ColumnSpacing="5" MaxWidth="226"
                           Margin="6,0">
                         <Button x:Name="MuteButton" Style="{StaticResource OverlayButton}" IsEnabled="False"
-                                Click="OnMute" AutomationProperties.Name="切换静音" ToolTipService.ToolTip="切换静音 (M)">
+                                Click="OnMute" AutomationProperties.AutomationId="MuteButton"
+                                AutomationProperties.Name="Toggle mute" ToolTipService.ToolTip="Toggle mute (M)">
                             <FontIcon x:Name="VolumeIcon" Glyph="&#xE767;" FontSize="18"/>
                         </Button>
                         <Slider x:Name="VolumeSlider" Grid.Column="1" MaxWidth="122" MinWidth="42" Value="100"
-                                AutomationProperties.Name="音量" IsEnabled="False" Minimum="0" Maximum="100"
+                                AutomationProperties.Name="Volume" IsEnabled="False" Minimum="0" Maximum="100"
                                 StepFrequency="1" ValueChanged="OnVolume" Foreground="#FFBA89"
-                                ToolTipService.ToolTip="音量 (↑ / ↓ 每次 5%)"/>
+                                ToolTipService.ToolTip="Volume (↑ / ↓, 5% each time)"/>
                         <TextBlock x:Name="VolumeLabel" Grid.Column="2" Width="40" Foreground="#D3D9ED"
                                    VerticalAlignment="Center" FontFamily="Consolas"/>
                     </Grid>
                     <Button x:Name="CaptionButton" Grid.Column="4" Style="{StaticResource OverlayButton}" IsEnabled="False"
-                            Click="OnCaptions" ToolTipService.ToolTip="轮换字幕轨道或关闭字幕 (C)">
+                            Click="OnCaptions" AutomationProperties.AutomationId="CaptionButton"
+                            ToolTipService.ToolTip="Cycle subtitle tracks or turn captions off (C)">
                         <StackPanel Orientation="Horizontal" Spacing="7">
                             <FontIcon Glyph="&#xE7F0;" FontSize="18"/>
-                            <TextBlock x:Name="CaptionText" Text="字幕" MaxWidth="110" TextTrimming="CharacterEllipsis"/>
+                            <TextBlock x:Name="CaptionText" Text="Captions" MaxWidth="110" TextTrimming="CharacterEllipsis"/>
                         </StackPanel>
                     </Button>
                     <Button x:Name="FullScreenButton" Grid.Column="5" Style="{StaticResource OverlayButton}" Click="OnFullScreen"
-                            AutomationProperties.Name="切换全屏" ToolTipService.ToolTip="全屏 (F11) / 返回 (Esc)">
+                            AutomationProperties.Name="Toggle full screen" ToolTipService.ToolTip="Full screen (F11) / Back (Esc)">
                         <FontIcon x:Name="FullScreenIcon" Glyph="&#xE740;" FontSize="17"/>
                     </Button>
                 </Grid>

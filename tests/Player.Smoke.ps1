@@ -4,7 +4,7 @@ param([string]$Exe)
 
 function Get-State {
     $stats = (Find-Control 'Stats').Current.Name
-    if ($stats -notmatch 'D3D11.*?(\d+) \u00d7 (\d+).*?(\d+) \u5e27.*API') {
+    if ($stats -notmatch 'D3D11.*?(\d+) \u00d7 (\d+).*?(\d+) frames presented.*API') {
         throw "Missing render stats: $stats"
     }
     [pscustomobject]@{
@@ -61,13 +61,13 @@ try {
         $s.Frames -gt $paused.Frames -and [Math]::Abs($s.Seconds - 8.4) -lt 0.15 -and $s.Clock -like '00:08*'
     }
     Write-Host "Seek: $(Get-State)"
-    Wait-For 'Chinese subtitles' { (Find-Control 'CaptionText').Current.Name -match '\u4e2d\u6587$' }
-    foreach ($label in @('English', '\u5173', '\u4e2d\u6587')) {
+    Wait-For 'Chinese subtitles' { (Find-Control 'CaptionText').Current.Name -match 'Chinese$' }
+    foreach ($label in @('English', 'Off', 'Chinese')) {
         Invoke-Button 'CaptionButton'
         Wait-For "subtitle $label" { (Find-Control 'CaptionText').Current.Name -match "$label$" }
         Write-Host (Find-Control 'CaptionText').Current.Name
     }
-    foreach ($label in @('^\u53d6\u6d88', '^\u9759')) {
+    foreach ($label in @('^Unmute', '^Mute')) {
         Invoke-Button 'MuteButton'
         Wait-For "audio $label" { (Find-Control 'MuteButton').Current.Name -match $label }
         Write-Host (Find-Control 'MuteButton').Current.Name

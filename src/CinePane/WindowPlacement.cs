@@ -63,7 +63,7 @@ internal sealed record WindowPlacement(int Left, int Top, int Right, int Bottom,
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or Win32Exception)
         {
-            Trace.TraceWarning($"无法恢复窗口位置：{ex.Message}");
+            Trace.TraceWarning($"Could not restore window position: {ex.Message}");
         }
     }
 
@@ -80,7 +80,7 @@ internal sealed record WindowPlacement(int Left, int Top, int Right, int Bottom,
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or Win32Exception)
         {
-            Trace.TraceWarning($"无法保存窗口位置：{ex.Message}");
+            Trace.TraceWarning($"Could not save window position: {ex.Message}");
         }
     }
 }
