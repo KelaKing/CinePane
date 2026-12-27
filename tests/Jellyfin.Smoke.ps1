@@ -320,6 +320,22 @@ try {
         $bounds = $window.Current.BoundingRectangle
         [Math]::Abs(($form.Left + $form.Right - $bounds.Left - $bounds.Right) / 2) -lt 3
     }
+    $scale = (Find-Control 'LoginButton').Current.BoundingRectangle.Height / 44
+    $window.GetCurrentPattern([Windows.Automation.TransformPattern]::Pattern).Resize(200 * $scale, 200 * $scale)
+    Wait-For 'minimum window size' {
+        $bounds = $window.Current.BoundingRectangle
+        [Math]::Abs($bounds.Width - 800 * $scale) -le 2 -and
+            [Math]::Abs($bounds.Height - 500 * $scale) -le 2
+    }
+    Stop-Client
+    $placement = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) "CinePane\window.$profileId.json"
+    @{ Left = 40; Top = 40; Right = 40 + [int](450 * $scale); Bottom = 40 + [int](340 * $scale);
+       Maximized = $false } | ConvertTo-Json | Set-Content -LiteralPath $placement
+    Start-Client $Exe
+    Wait-For 'minimum restored window size' {
+        $bounds = $window.Current.BoundingRectangle
+        $bounds.Width -ge 800 * $scale - 2 -and $bounds.Height -ge 500 * $scale - 2
+    }
     if (Find-Control 'Search') { throw 'Search is visible before login' }
     Assert-Localhost ([Net.IPAddress]::Loopback)
     if ([Net.Sockets.Socket]::OSSupportsIPv6) { Assert-Localhost ([Net.IPAddress]::IPv6Loopback) }
@@ -354,7 +370,7 @@ try {
     $entries[1].GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
     Wait-For 'second library' { $state.Library -eq 'Archive' -and (Find-Control 'PageLabel').Current.Name -match '^\u7535\u5f71   40 / 81$' }
     Assert-LibraryLayout $false $scale
-    foreach ($width in 780, 450) {
+    foreach ($width in 820, 800) {
         $transform.Resize($width * $scale, 560 * $scale)
         Wait-For 'compact library navigation' { Find-Control 'CompactPicker' }
         Assert-LibraryLayout $true $scale

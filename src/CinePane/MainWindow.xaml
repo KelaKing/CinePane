@@ -150,7 +150,7 @@
                                     </GridView.Resources>
                                     <GridView.ItemsPanel>
                                         <ItemsPanelTemplate>
-                                            <ItemsWrapGrid Orientation="Horizontal" ItemWidth="180"/>
+                                            <ItemsWrapGrid Orientation="Horizontal" ItemWidth="188"/>
                                         </ItemsPanelTemplate>
                                     </GridView.ItemsPanel>
                                     <GridView.ItemContainerStyle>
@@ -164,9 +164,9 @@
                                     </GridView.ItemContainerStyle>
                                     <GridView.ItemTemplate>
                                         <DataTemplate x:DataType="media:MediaItem">
-                                            <StackPanel Spacing="6" Margin="6,6,6,16">
+                                            <StackPanel Margin="6,6,6,16">
                                                 <Viewbox Stretch="Uniform" HorizontalAlignment="Stretch" Margin="0,0,0,4">
-                                                    <Border Width="160" Height="240" CornerRadius="8">
+                                                    <Border Width="168" Height="252" CornerRadius="8">
                                                         <Border.Background>
                                                             <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
                                                                 <GradientStop Color="#293344"/>
@@ -197,8 +197,6 @@
                                                 </Viewbox>
                                                 <TextBlock Text="{x:Bind Name}" FontSize="14" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"
                                                            ToolTipService.ToolTip="{x:Bind Name}"/>
-                                                <TextBlock Text="{x:Bind Description}" Foreground="{StaticResource HomeMutedBrush}" FontSize="12"
-                                                           TextTrimming="CharacterEllipsis"/>
                                             </StackPanel>
                                         </DataTemplate>
                                     </GridView.ItemTemplate>

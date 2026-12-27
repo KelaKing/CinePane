@@ -90,8 +90,8 @@ public sealed partial class MainWindow : Window
         UpdateHomeHeader();
         if (AppWindow.Presenter is not OverlappedPresenter presenter || Root.XamlRoot == null) return;
         double scale = Root.XamlRoot.RasterizationScale;
-        presenter.PreferredMinimumWidth = (int)Math.Ceiling(450 * scale);
-        presenter.PreferredMinimumHeight = (int)Math.Ceiling(340 * scale);
+        presenter.PreferredMinimumWidth = (int)Math.Ceiling(800 * scale);
+        presenter.PreferredMinimumHeight = (int)Math.Ceiling(500 * scale);
     }
 
     private void UpdateHomeHeader()
@@ -239,7 +239,7 @@ public sealed partial class MainWindow : Window
     {
         if (Movies.ItemsPanelRoot is not ItemsWrapGrid panel || Movies.ActualWidth <= 24) return;
         double width = Movies.ActualWidth - 24;
-        int columns = Math.Max(2, (int)Math.Round(width / 180, MidpointRounding.AwayFromZero));
+        int columns = Math.Max(2, (int)Math.Round(width / 188, MidpointRounding.AwayFromZero));
         panel.ItemWidth = Math.Floor(width / columns);
     }
 
