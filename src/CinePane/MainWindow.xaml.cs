@@ -441,25 +441,37 @@ public sealed partial class MainWindow : Window
         posters = null;
     }
 
+    private sealed record PosterRequest(string MovieId, string ImageTag, CancellationToken Token);
+
     private async void OnPosterChanged(FrameworkElement sender, DataContextChangedEventArgs args)
     {
         var image = (Image)sender;
-        image.Source = null;
         if (args.NewValue is not MediaItem movie || movie.ImageTags?.Primary is not { Length: > 0 } tag ||
-            client is not { } connection || posters == null) return;
+            client is not { } connection || posters == null)
+        {
+            image.Tag = null;
+            image.Source = null;
+            return;
+        }
+
         var ct = posters.Token;
+        var request = new PosterRequest(movie.Id, tag, ct);
+        // WinUI can raise DataContextChanged again on pointer transitions for the same poster.
+        if (request.Equals(image.Tag)) return;
+        image.Tag = request;
+        image.Source = null;
         try
         {
             await posterSlots.WaitAsync(ct);
             try
             {
-                if (!ReferenceEquals(image.DataContext, movie)) return;
+                if (!ReferenceEquals(image.Tag, request)) return;
                 var bytes = await connection.GetPosterAsync(movie.Id, tag, ct);
                 ct.ThrowIfCancellationRequested();
                 using var stream = new MemoryStream(bytes).AsRandomAccessStream();
                 var bitmap = new BitmapImage { DecodePixelWidth = 320 };
                 await bitmap.SetSourceAsync(stream);
-                if (!ct.IsCancellationRequested && ReferenceEquals(image.DataContext, movie)) image.Source = bitmap;
+                if (!ct.IsCancellationRequested && ReferenceEquals(image.Tag, request)) image.Source = bitmap;
             }
             finally { posterSlots.Release(); }
         }
@@ -467,6 +479,10 @@ public sealed partial class MainWindow : Window
         catch (Exception ex) when (ex is IOException or COMException or ArgumentException)
         {
             Trace.TraceWarning($"无法载入海报：{ex.Message}");
+        }
+        finally
+        {
+            if (ReferenceEquals(image.Tag, request) && image.Source == null) image.Tag = null;
         }
     }
 

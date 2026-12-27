@@ -149,6 +149,11 @@
                                           Padding="0,0,12,0" ScrollViewer.HorizontalScrollMode="Disabled"
                                           ScrollViewer.HorizontalScrollBarVisibility="Disabled"
                                           ScrollViewer.VerticalScrollBarVisibility="Auto">
+                                    <GridView.Resources>
+                                        <SolidColorBrush x:Key="GridViewItemBackgroundPointerOver" Color="Transparent"/>
+                                        <SolidColorBrush x:Key="GridViewItemPointerOverBorderBrush" Color="Transparent"/>
+                                        <StaticResource x:Key="GridViewItemForegroundPointerOver" ResourceKey="GridViewItemForeground"/>
+                                    </GridView.Resources>
                                     <GridView.ItemsPanel>
                                         <ItemsPanelTemplate>
                                             <ItemsWrapGrid Orientation="Horizontal" ItemWidth="180"/>
