@@ -1,5 +1,5 @@
 using System;
-using System.Collections.ObjectModel;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
@@ -7,11 +7,11 @@ using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
 using CinePane.Jellyfin;
+using Jellyfin.Sdk.Generated.Models;
 using Microsoft.UI.Input;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
-using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
@@ -21,29 +21,26 @@ using Windows.UI;
 
 namespace CinePane;
 
+internal sealed record LoginUser(string Name, bool Passwordless, BitmapImage? Avatar);
+
 public sealed partial class MainWindow : Window
 {
     private PlayerPage? current;
     private JellyfinClient? client;
     private MediaItem[] libraries = [];
-    private readonly ObservableCollection<MediaItem> movies = [];
-    private int totalMovies;
-    private ScrollViewer? movieScroll;
-    private CancellationTokenSource? loadingMore;
-    private Task moreOperation = Task.CompletedTask;
-    private string? playingMovieId;
+    private Guid playingMovieId;
     private SavedAccount[] accounts = [];
     private string? accountKey;
-    private string search = "";
     private readonly SemaphoreSlim posterSlots = new(4);
     private CancellationTokenSource? posters;
     private CancellationTokenSource? pending;
     private Task operation = Task.CompletedTask;
-    private bool closing, navigating, moreFailed, moreErrorVisible;
+    private bool closing, navigating;
 
     public MainWindow()
     {
         InitializeComponent();
+        ConfigureLibrary();
         AppWindow.SetIcon(Path.Combine(AppContext.BaseDirectory, "Assets", "CinePane.ico"));
         ConfigureTitleBar();
         AppWindow.Closing += OnClosing;
@@ -53,7 +50,7 @@ public sealed partial class MainWindow : Window
     private void ConfigureTitleBar()
     {
         var titleBar = AppWindow.TitleBar;
-        var background = Color.FromArgb(255, 22, 25, 32);
+        var background = Color.FromArgb(255, 16, 16, 16);
 
         ExtendsContentIntoTitleBar = true;
         SetTitleBar(HomeHeader);
@@ -83,10 +80,7 @@ public sealed partial class MainWindow : Window
 
     private void OnSizeChanged(object sender, SizeChangedEventArgs e)
     {
-        bool narrow = e.NewSize.Width < 840;
-        Sidebar.Visibility = LibraryTitle.Visibility = narrow ? Visibility.Collapsed : Visibility.Visible;
-        CompactPicker.Visibility = narrow ? Visibility.Visible : Visibility.Collapsed;
-        LibraryContent.Margin = narrow ? new Thickness(16, 18, 16, 12) : new Thickness(24, 22, 24, 16);
+        if (closing) return;
         UpdateHomeHeader();
         if (AppWindow.Presenter is not OverlappedPresenter presenter || Root.XamlRoot == null) return;
         double scale = Root.XamlRoot.RasterizationScale;
@@ -96,15 +90,18 @@ public sealed partial class MainWindow : Window
 
     private void UpdateHomeHeader()
     {
-        if (current != null || Root.XamlRoot == null) return;
+        if (closing || current != null || Root.XamlRoot == null) return;
         double width = Root.ActualWidth;
         double inset = AppWindow.TitleBar.RightInset / Root.XamlRoot.RasterizationScale;
         HomeHeader.Padding = new Thickness(width < 840 ? 12 : 24, 0, inset, 0);
-        Brand.Visibility = width < 600 && client != null ? Visibility.Collapsed : Visibility.Visible;
-        Account.Visibility = width < 720 ? Visibility.Collapsed : Visibility.Visible;
-        Search.PlaceholderText = width < 540 ? "Search movies" : "Search this library";
-        AccountButton.Visibility = client == null ? Visibility.Collapsed : Visibility.Visible;
-        Search.Visibility = LibraryView.Visibility;
+        bool details = DetailsView.Visibility == Visibility.Visible;
+        bool home = !details && query.Page is BrowsePage.Home or BrowsePage.Favorites;
+        HeaderActions.Visibility = MenuButton.Visibility = ShowIf(client != null);
+        HomeButton.Visibility = ShowIf(client != null && !home);
+        DetailsBack.Visibility = ShowIf(client != null && (details || history.Count > 0));
+        Logo.Visibility = ShowIf(client == null || home);
+        Brand.Text = client == null || home ? Title : details ? "" : query.Title;
+        Brand.MaxWidth = Math.Max(0, width - inset - 290);
 
         // Recalculate after layout even when re-login restores controls at their previous size.
         HomeHeader.LayoutUpdated -= OnHeaderLayoutUpdated;
@@ -114,6 +111,7 @@ public sealed partial class MainWindow : Window
     private void OnHeaderLayoutUpdated(object? sender, object e)
     {
         HomeHeader.LayoutUpdated -= OnHeaderLayoutUpdated;
+        if (closing) return;
         var input = InputNonClientPointerSource.GetForWindowId(AppWindow.Id);
         if (client == null || current != null || Root.XamlRoot == null)
         {
@@ -127,13 +125,12 @@ public sealed partial class MainWindow : Window
             return new((int)Math.Round(origin.X * scale), (int)Math.Round(origin.Y * scale),
                 (int)Math.Round(control.ActualWidth * scale), (int)Math.Round(control.ActualHeight * scale));
         }
-        input.SetRegionRects(NonClientRegionKind.Passthrough, Search.Visibility == Visibility.Visible
-            ? [Bounds(Search), Bounds(AccountButton)] : [Bounds(AccountButton)]);
+        input.SetRegionRects(NonClientRegionKind.Passthrough, [Bounds(Navigation), Bounds(HeaderActions)]);
     }
 
     private void OnMoviesLoaded(object sender, RoutedEventArgs e)
     {
-        ScheduleLoadMore();
+        UpdatePosterLayout();
     }
 
     private static ScrollViewer? FindScrollViewer(DependencyObject parent)
@@ -150,105 +147,27 @@ public sealed partial class MainWindow : Window
     private void OnMoviesSizeChanged(object sender, SizeChangedEventArgs e)
     {
         UpdatePosterLayout();
-        ScheduleLoadMore();
     }
-
-    private void OnMoviesViewChanged(object? sender, ScrollViewerViewChangedEventArgs e)
-    {
-        if (e.IsIntermediate || movieScroll == null) return;
-        if (moreFailed && movieScroll.ScrollableHeight - movieScroll.VerticalOffset > movieScroll.ViewportHeight)
-            moreFailed = false;
-        TryLoadMore();
-    }
-
-    private void ScheduleLoadMore()
-    {
-        Movies.LayoutUpdated -= OnMoviesLayoutUpdated;
-        Movies.LayoutUpdated += OnMoviesLayoutUpdated;
-    }
-
-    private void OnMoviesLayoutUpdated(object? sender, object e)
-    {
-        Movies.LayoutUpdated -= OnMoviesLayoutUpdated;
-        if (movieScroll == null && FindScrollViewer(Movies) is { } scroll)
-        {
-            movieScroll = scroll;
-            movieScroll.ViewChanged += OnMoviesViewChanged;
-        }
-        TryLoadMore();
-    }
-
-    private void TryLoadMore()
-    {
-        if (closing || current != null || pending != null || loadingMore != null || moreFailed || client == null ||
-            LibraryView.Visibility != Visibility.Visible ||
-            movieScroll == null || movies.Count == 0 || movies.Count >= totalMovies ||
-            movieScroll.ScrollableHeight - movieScroll.VerticalOffset > movieScroll.ViewportHeight) return;
-        var next = LoadMoreAsync();
-        moreOperation = moreOperation.IsCompleted ? next : Task.WhenAll(moreOperation, next);
-    }
-
-    private async Task LoadMoreAsync()
-    {
-        using var request = new CancellationTokenSource();
-        loadingMore = request;
-        if (moreErrorVisible) Status.Visibility = Visibility.Collapsed;
-        moreErrorVisible = false;
-        PageLabel.Text = $"Movies   {movies.Count} / {totalMovies}  ·  Loading…";
-        try
-        {
-            var page = await client!.GetMoviesAsync(libraries[LibraryPicker.SelectedIndex], movies.Count, search, request.Token);
-            request.Token.ThrowIfCancellationRequested();
-            if (page.Items.Length == 0 && movies.Count < page.TotalRecordCount)
-                throw new JellyfinException("The server returned no more movies.");
-            totalMovies = page.TotalRecordCount;
-            foreach (var movie in page.Items) movies.Add(movie);
-            UpdateMovieCount();
-            ScheduleLoadMore();
-        }
-        catch (OperationCanceledException) when (request.IsCancellationRequested) { }
-        catch (JellyfinException ex)
-        {
-            if (!request.IsCancellationRequested)
-            {
-                UpdateMovieCount();
-                moreFailed = !ex.Expired;
-                moreErrorVisible = moreFailed;
-                HandleFailure(ex.Expired ? ex : new JellyfinException(ex.Message + " Scroll up and then down again, or refresh the library."));
-            }
-        }
-        finally
-        {
-            if (loadingMore == request) loadingMore = null;
-        }
-    }
-
-    private void CancelLoadMore()
-    {
-        if (loadingMore != null)
-        {
-            loadingMore.Cancel();
-            UpdateMovieCount();
-        }
-        loadingMore = null;
-        moreFailed = false;
-        moreErrorVisible = false;
-    }
-
-    private void UpdateMovieCount() =>
-        PageLabel.Text = movies.Count == 0 ? "" : $"Movies   {movies.Count} / {totalMovies}";
 
     private void UpdatePosterLayout()
     {
         if (Movies.ItemsPanelRoot is not ItemsWrapGrid panel || Movies.ActualWidth <= 24) return;
         double width = Movies.ActualWidth - 24;
-        int columns = Math.Max(2, (int)Math.Round(width / 188, MidpointRounding.AwayFromZero));
+        double target = query.Layout switch
+        {
+            CardLayout.List => width,
+            CardLayout.Banner => 390,
+            CardLayout.Thumb or CardLayout.ThumbCard => 280,
+            _ => 188
+        };
+        int columns = Math.Max(1, (int)Math.Round(width / target, MidpointRounding.AwayFromZero));
         panel.ItemWidth = Math.Floor(width / columns);
     }
 
     private Task RunAsync(string description, Func<CancellationToken, Task> action)
     {
         if (closing || pending != null) return Task.CompletedTask;
+        searchRequest?.Cancel();
         return operation = RunCoreAsync(description, action);
     }
 
@@ -273,7 +192,7 @@ public sealed partial class MainWindow : Window
             Spinner.IsActive = false;
             Busy.Visibility = Visibility.Collapsed;
             HomeControls.IsEnabled = true;
-            ScheduleLoadMore();
+            Operation.Text = "";
         }
     }
 
@@ -297,6 +216,152 @@ public sealed partial class MainWindow : Window
         await LoginAsync();
     }
 
+    private void OnServerKey(object sender, KeyRoutedEventArgs e)
+    {
+        if (e.Key != VirtualKey.Enter) return;
+        e.Handled = true;
+        OnConnect(sender, e);
+    }
+
+    private async Task<LoginUser> LoadUserAsync(JellyfinClient connection, UserDto user, CancellationToken ct)
+    {
+        BitmapImage? avatar = null;
+        if (user.Id is Guid id && user.PrimaryImageTag is { Length: > 0 } tag)
+        {
+            await posterSlots.WaitAsync(ct);
+            try
+            {
+                var bytes = await connection.GetImageAsync(id, "User", tag, 160, ct);
+                avatar = await DecodeImageAsync(bytes, 160);
+            }
+            catch (Exception ex) when (ex is IOException or COMException or ArgumentException)
+            {
+                Trace.TraceWarning($"Could not load public user image: {ex.Message}");
+            }
+            finally { posterSlots.Release(); }
+        }
+        // Web 12.4 still uses the optional public HasPassword hint. Missing means prompt.
+#pragma warning disable CS0618
+        return new(user.Name ?? "", user.HasPassword == false, avatar);
+#pragma warning restore CS0618
+    }
+
+    private async void OnUserChoice(object sender, ItemClickEventArgs e)
+    {
+        var user = (LoginUser)e.ClickedItem;
+        Username.Text = user.Name;
+        ShowManual(true);
+        if (user.Passwordless) await LoginAsync();
+        else Password.Focus(FocusState.Programmatic);
+    }
+
+    private async void OnConnect(object sender, RoutedEventArgs e)
+    {
+        await RunAsync("Connecting to server…", async ct =>
+        {
+            using var connection = new JellyfinClient(ServerAddress.Text);
+            var users = await connection.ConnectAsync(ct);
+            var choices = await Task.WhenAll(users.Select(user => LoadUserAsync(connection, user, ct)));
+            ct.ThrowIfCancellationRequested();
+            UserChoices.ItemsSource = choices;
+            ServerForm.Visibility = Visibility.Collapsed;
+            SignInForm.Visibility = Visibility.Visible;
+            QuickButton.Visibility = ShowIf(connection.QuickConnectEnabled);
+            ShowManual(users.Length == 0);
+        });
+        if (ManualForm.Visibility == Visibility.Visible) Username.Focus(FocusState.Programmatic);
+    }
+
+    private void ShowManual(bool manual)
+    {
+        Password.Password = "";
+        UserChoices.Visibility = ManualButton.Visibility = ShowIf(!manual);
+        ManualForm.Visibility = ShowIf(manual);
+        CancelManual.Visibility = ShowIf(UserChoices.Items.Count != 0);
+    }
+
+    private void OnManual(object sender, RoutedEventArgs e)
+    {
+        Username.Text = "";
+        ShowManual(true);
+        Username.Focus(FocusState.Programmatic);
+    }
+
+    private void OnCancelManual(object sender, RoutedEventArgs e) => ShowManual(false);
+
+    private void OnChangeServer(object sender, RoutedEventArgs e) => ShowServerForm();
+
+    private void ShowServerForm()
+    {
+        Username.Text = Password.Password = "";
+        ServerForm.Visibility = Visibility.Visible;
+        Status.Visibility = SignInForm.Visibility = Visibility.Collapsed;
+        UserChoices.ItemsSource = null;
+    }
+
+    private async Task<bool> ConfirmAsync(string title, string action, params UIElement[] fields)
+    {
+        var panel = new StackPanel { Spacing = 12, MinWidth = 320 };
+        foreach (var field in fields) panel.Children.Add(field);
+        var dialog = new ContentDialog
+        {
+            XamlRoot = Root.XamlRoot, Title = title, Content = panel,
+            PrimaryButtonText = action, CloseButtonText = action.Length == 0 ? "Close" : "Cancel"
+        };
+        return await dialog.ShowAsync() == ContentDialogResult.Primary;
+    }
+
+    private async void OnForgot(object sender, RoutedEventArgs e)
+    {
+        var name = new TextBox { Header = "User", Text = Username.Text };
+        if (!await ConfirmAsync("Forgot password", "Submit", name)) return;
+        await RunAsync("Requesting password reset…", async ct =>
+        {
+            if (string.IsNullOrWhiteSpace(name.Text)) throw new JellyfinException("Enter a username.");
+            using var connection = new JellyfinClient(ServerAddress.Text);
+            var result = await connection.ForgotPasswordAsync(name.Text.Trim(), ct);
+            if (result.Action != ForgotPasswordResult_Action.PinCode)
+                throw new JellyfinException(result.Action == ForgotPasswordResult_Action.InNetworkRequired
+                    ? "Connect to the server's local network to reset your password." : "Contact your server administrator to reset your password.");
+            var pin = new TextBox { Header = "PIN" };
+            if (!await ConfirmAsync("Reset password", "Submit",
+                new TextBlock { Text = $"Enter the PIN from the file on the server: {result.PinFile}", TextWrapping = TextWrapping.Wrap }, pin)) return;
+            await connection.RedeemPinAsync(pin.Text.Trim(), ct);
+            Username.Text = name.Text.Trim();
+            ShowManual(true);
+            await ConfirmAsync("Password reset", "", new TextBlock { Text = "Sign in with an empty password." });
+        });
+    }
+
+    private async void OnProfile(object sender, RoutedEventArgs e)
+    {
+        AccountMenu.Hide();
+        var old = new PasswordBox { Header = "Current password" };
+        var password = new PasswordBox { Header = "New password" };
+        var repeat = new PasswordBox { Header = "Confirm new password" };
+        if (!await ConfirmAsync($"Profile · {client!.UserName}", "Change password", old, password, repeat)) return;
+        await RunAsync("Saving password…", async ct =>
+        {
+            if (password.Password.Length == 0 || password.Password != repeat.Password)
+                throw new JellyfinException("Enter a new password and confirm it with the same value.");
+            await client.ChangePasswordAsync(old.Password, password.Password, ct);
+            await ConfirmAsync("Profile", "", new TextBlock { Text = "Password saved." });
+        });
+    }
+
+    private async void OnAuthorize(object sender, RoutedEventArgs e)
+    {
+        AccountMenu.Hide();
+        var code = new TextBox { Header = "Code from the device you want to sign in" };
+        if (!await ConfirmAsync("Quick Connect", "Authorize", code)) return;
+        await RunAsync("Authorizing device…", async ct =>
+        {
+            if (string.IsNullOrWhiteSpace(code.Text)) throw new JellyfinException("Enter a Quick Connect code.");
+            await client!.AuthorizeAsync(code.Text.Trim(), ct);
+            await ConfirmAsync("Quick Connect", "", new TextBlock { Text = "Device authorized." });
+        });
+    }
+
     private void RefreshAccounts()
     {
         SavedPanel.Visibility = Visibility.Collapsed;
@@ -308,6 +373,7 @@ public sealed partial class MainWindow : Window
     }
 
     private async void OnLogin(object sender, RoutedEventArgs e) => await LoginAsync();
+    private async void OnQuickLogin(object sender, RoutedEventArgs e) => await LoginAsync(quick: true);
 
     private async void OnRestore(object sender, RoutedEventArgs e)
     {
@@ -326,17 +392,18 @@ public sealed partial class MainWindow : Window
         catch (JellyfinException ex) { ShowError(ex.Message); }
     }
 
-    private Task LoginAsync(SavedAccount? account = null) => RunAsync("Connecting to Jellyfin…", async ct =>
+    private Task LoginAsync(SavedAccount? account = null, bool quick = false) => RunAsync("Connecting to Jellyfin…", async ct =>
     {
         string password = Password.Password;
         Password.Password = "";
         var saved = account?.Login;
         if (account != null && saved == null) throw new JellyfinException("The saved login is invalid. Remove it and sign in again.");
-        if (saved == null && string.IsNullOrWhiteSpace(Username.Text)) throw new JellyfinException("Enter a username.");
+        if (!quick && saved == null && string.IsNullOrWhiteSpace(Username.Text)) throw new JellyfinException("Enter a username.");
         var connection = new JellyfinClient(saved?.Server ?? ServerAddress.Text, saved?.DeviceId);
         try
         {
-            var login = await connection.SignInAsync(Username.Text.Trim(), password, saved, ct);
+            var login = await connection.SignInAsync(Username.Text.Trim(), password, saved, quick
+                ? code => Operation.Text = $"Enter this code in Quick Connect on a signed-in device:\n\n{code}" : null, ct);
             ct.ThrowIfCancellationRequested();
             if (account != null || Remember.IsChecked == true)
             {
@@ -360,11 +427,13 @@ public sealed partial class MainWindow : Window
         }
         accounts = [];
         Account.Text = client.UserName;
-        Connection.Text = $"{client.UserName}\n{new Uri(ServerAddress.Text).Authority}\nJellyfin {client.Version}";
+        Connection.Text = $"{client.ServerName}\n{new Uri(ServerAddress.Text).Authority} · Jellyfin {client.Version}";
+        AuthorizeButton.Visibility = ShowIf(client.QuickConnectEnabled);
+        ToolTipService.SetToolTip(AccountButton, client.UserName);
         LoginView.Visibility = Visibility.Collapsed;
-        LibraryView.Visibility = Visibility.Visible;
-        UpdateHomeHeader();
-        await LoadLibrariesAsync(ct);
+        Browser.Visibility = LibraryView.Visibility = Visibility.Visible;
+        UpdateTabs();
+        await BrowseAsync(new(BrowsePage.Home), ct);
     });
 
     private async void OnSwitch(object sender, RoutedEventArgs e) => await DisconnectAsync(forget: false);
@@ -383,60 +452,27 @@ public sealed partial class MainWindow : Window
     private void ClearLogin(bool forget)
     {
         StopPosters();
-        CancelLoadMore();
+        searchRequest?.Cancel();
         client?.Dispose();
         client = null;
         var key = accountKey;
         accountKey = null;
         libraries = [];
-        LibraryPicker.ItemsSource = CompactPicker.ItemsSource = null;
-        movies.Clear();
-        totalMovies = 0;
-        Account.Text = Connection.Text = Username.Text = search = Search.Text = "";
-        EmptyPanel.Visibility = Visibility.Collapsed;
-        LibraryTitle.Text = PageLabel.Text = EmptyState.Text = "";
+        Browser.IsPaneOpen = false;
+        LibraryPicker.ItemsSource = Movies.ItemsSource = SearchSuggestions.ItemsSource = null;
+        Sections.Children.Clear();
+        history.Clear();
+        query = new(BrowsePage.Home);
+        Account.Text = Connection.Text = Search.Text = "";
+        EmptyState.Text = "";
         Remember.IsChecked = true;
+        ShowServerForm();
         LoginView.Visibility = Visibility.Visible;
-        LibraryView.Visibility = Visibility.Collapsed;
-        DetailsView.Visibility = Visibility.Collapsed;
-        DetailsView.DataContext = null;
-        UpdateHomeHeader();
+        Browser.Visibility = Visibility.Collapsed;
+        HideDetails();
+        UpdateTabs();
         if (forget && key != null) LoginVault.Remove(key);
         RefreshAccounts();
-    }
-
-    private async Task LoadLibrariesAsync(CancellationToken ct)
-    {
-        libraries = await client!.GetLibrariesAsync(ct);
-        LibraryPicker.ItemsSource = libraries;
-        CompactPicker.ItemsSource = libraries.Select(library => library.Name).ToArray();
-        LibraryPicker.SelectedIndex = CompactPicker.SelectedIndex = libraries.Length == 0 ? -1 : 0;
-        await LoadMoviesAsync(ct);
-    }
-
-    private async Task LoadMoviesAsync(CancellationToken ct)
-    {
-        int index = LibraryPicker.SelectedIndex;
-        CancelLoadMore();
-        StopPosters();
-        movies.Clear();
-        totalMovies = 0;
-        Movies.ItemsSource = movies;
-        movieScroll?.ChangeView(null, 0, null, true);
-        LibraryTitle.Text = index < 0 ? "Movies" : libraries[index].Name;
-        PageLabel.Text = "";
-        EmptyState.Text = index < 0 ? "No accessible libraries." : "Click Refresh to reload movies.";
-        EmptyPanel.Visibility = Visibility.Visible;
-        if (index < 0) return;
-        var page = await client!.GetMoviesAsync(libraries[index], 0, search, ct);
-        ct.ThrowIfCancellationRequested();
-        posters = new CancellationTokenSource();
-        totalMovies = page.TotalRecordCount;
-        foreach (var movie in page.Items) movies.Add(movie);
-        UpdatePosterLayout();
-        EmptyState.Text = page.Items.Length > 0 ? "" : search.Length > 0 ? "No matching movies found." : "No movies to display in this library.";
-        EmptyPanel.Visibility = page.Items.Length > 0 ? Visibility.Collapsed : Visibility.Visible;
-        UpdateMovieCount();
     }
 
     private void StopPosters()
@@ -446,14 +482,23 @@ public sealed partial class MainWindow : Window
         posters = null;
     }
 
-    private sealed record PosterRequest(string MovieId, string ImageTag, CancellationToken Token);
+    private sealed record PosterRequest(Guid MovieId, string Type, string ImageTag, int? Index, CancellationToken Token);
+
+    private static async Task<BitmapImage> DecodeImageAsync(byte[] bytes, int width)
+    {
+        using var stream = new MemoryStream(bytes).AsRandomAccessStream();
+        var bitmap = new BitmapImage { DecodePixelWidth = width };
+        await bitmap.SetSourceAsync(stream);
+        return bitmap;
+    }
 
     private async void OnPosterChanged(FrameworkElement sender, DataContextChangedEventArgs args)
     {
         var image = (Image)sender;
         bool backdrop = image == Backdrop;
         var movie = args.NewValue as MediaItem;
-        string? tag = backdrop ? movie?.BackdropImageTags?.FirstOrDefault() : movie?.ImageTags?.Primary;
+        string type = backdrop ? "Backdrop" : movie?.CoverType ?? "Primary";
+        string? tag = movie?.ImageTag(type);
         if (movie == null || string.IsNullOrEmpty(tag) || client is not { } connection || posters == null)
         {
             image.Tag = null;
@@ -462,7 +507,7 @@ public sealed partial class MainWindow : Window
         }
 
         var ct = posters.Token;
-        var request = new PosterRequest(movie.Id, tag, ct);
+        var request = new PosterRequest(movie.Id, type, tag, movie.ChapterIndex, ct);
         // WinUI can raise DataContextChanged again on pointer transitions for the same poster.
         if (request.Equals(image.Tag)) return;
         image.Tag = request;
@@ -473,11 +518,10 @@ public sealed partial class MainWindow : Window
             try
             {
                 if (!ReferenceEquals(image.Tag, request)) return;
-                var bytes = await connection.GetImageAsync(movie.Id, tag, backdrop, ct);
+                int width = backdrop ? 1600 : movie.Wide ? 640 : 360;
+                var bytes = await connection.GetImageAsync(movie.Id, type, tag, width, ct, movie.ChapterIndex);
                 ct.ThrowIfCancellationRequested();
-                using var stream = new MemoryStream(bytes).AsRandomAccessStream();
-                var bitmap = new BitmapImage { DecodePixelWidth = backdrop ? 1600 : 320 };
-                await bitmap.SetSourceAsync(stream);
+                var bitmap = await DecodeImageAsync(bytes, width);
                 if (!ct.IsCancellationRequested && ReferenceEquals(image.Tag, request)) image.Source = bitmap;
             }
             finally { posterSlots.Release(); }
@@ -493,108 +537,26 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    private async void OnLibraryChanged(object sender, SelectionChangedEventArgs e)
-    {
-        int index = ((Selector)sender).SelectedIndex;
-        if (index < 0 || client == null) return;
-        await RunAsync("Loading movies…", ct =>
-        {
-            LibraryPicker.SelectedIndex = CompactPicker.SelectedIndex = index;
-            search = Search.Text = "";
-            return LoadMoviesAsync(ct);
-        });
-    }
-
-    private async void OnSearch(AutoSuggestBox sender, AutoSuggestBoxQuerySubmittedEventArgs args) =>
-        await SearchAsync(args.QueryText.Trim());
-
-    private async void OnSearchChanged(AutoSuggestBox sender, AutoSuggestBoxTextChangedEventArgs args)
-    {
-        if (sender.Text.Length == 0 && search.Length > 0 && client != null) await SearchAsync("");
-    }
-
-    private Task SearchAsync(string query) => RunAsync("Searching movies…", ct =>
-    {
-        search = query;
-        return LoadMoviesAsync(ct);
-    });
-
-    private async void OnRefresh(object sender, RoutedEventArgs e) =>
-        await RunAsync("Refreshing library…", ct => libraries.Length == 0 ? LoadLibrariesAsync(ct) : LoadMoviesAsync(ct));
-
     private void OnCoverEntered(object sender, PointerRoutedEventArgs e) =>
-        ((Grid)((Border)sender).FindName("PlayOverlay")).Visibility = Visibility.Visible;
+        ((Grid)((Border)sender).FindName("PlayOverlay")).Visibility = ShowIf(((Border)sender).DataContext is MediaItem { IsMovie: true });
 
     private void OnCoverExited(object sender, PointerRoutedEventArgs e) =>
         ((Grid)((Border)sender).FindName("PlayOverlay")).Visibility = Visibility.Collapsed;
 
-    private async void OnMovie(object sender, ItemClickEventArgs e)
-    {
-        await RunAsync("Loading movie details…", async ct =>
+    private async void OnPlayMovie(object sender, RoutedEventArgs e) =>
+        await PlayAsync((MediaItem)((Button)sender).DataContext, ReferenceEquals(sender, Replay) ? 0 : null);
+
+    private async void OnTrailer(object sender, RoutedEventArgs e) => await PlayAsync((MediaItem)Trailer.Tag, 0);
+
+    private Task PlayAsync(MediaItem movie, long? start = null) =>
+        RunAsync("Getting direct playback source…", async ct =>
         {
-            CancelLoadMore();
-            var movie = await client!.GetMovieAsync(((MediaItem)e.ClickedItem).Id, ct);
-            ct.ThrowIfCancellationRequested();
-            ShowDetails(movie);
-            LibraryView.Visibility = Visibility.Collapsed;
-            DetailsView.Visibility = Visibility.Visible;
-            DetailsView.ChangeView(null, 0, null, true);
-            UpdateHomeHeader();
-        });
-        if (!closing && DetailsView.Visibility == Visibility.Visible) DetailsPlay.Focus(FocusState.Programmatic);
-    }
-
-    private void ShowDetails(MediaItem movie)
-    {
-        DetailsView.DataContext = movie;
-        DetailsTitle.Text = movie.Name;
-        DetailsMetadata.Text = movie.Description
-            + (string.IsNullOrWhiteSpace(movie.OfficialRating) ? "" : $"  ·  {movie.OfficialRating}")
-            + (movie.CommunityRating is double rating ? $"  ·  ★ {rating:0.0}" : "");
-        DetailsPlayLabel.Text = movie.Resume.Length > 0 ? movie.Resume : "Play";
-        DetailsOverview.Text = string.IsNullOrWhiteSpace(movie.Overview) ? "No overview available." : movie.Overview;
-        SetOptionalText(DetailsGenres, string.Join("  /  ", movie.Genres ?? []));
-
-        var people = movie.People ?? [];
-        var directors = people.Where(p => p.Type == "Director").Select(p => p.Name);
-        var actors = people.Where(p => p.Type == "Actor").Take(10)
-            .Select(p => string.IsNullOrWhiteSpace(p.Role) ? p.Name : $"{p.Name} as {p.Role}");
-        SetOptionalText(DetailsDirectors, string.Join(", ", directors), "Directed by:");
-        SetOptionalText(DetailsCast, string.Join("  ·  ", actors), "Cast:");
-        Credits.Visibility = DetailsDirectors.Visibility == Visibility.Visible || DetailsCast.Visibility == Visibility.Visible
-            ? Visibility.Visible : Visibility.Collapsed;
-    }
-
-    private static void SetOptionalText(TextBlock block, string text, string prefix = "")
-    {
-        block.Visibility = string.IsNullOrWhiteSpace(text) ? Visibility.Collapsed : Visibility.Visible;
-        block.Text = prefix + text;
-    }
-
-    private void OnHomeKey(object sender, KeyRoutedEventArgs e)
-    {
-        if (e.Key != VirtualKey.Escape || DetailsView.Visibility != Visibility.Visible || pending != null) return;
-        e.Handled = true;
-        OnDetailsBack(sender, e);
-    }
-
-    private void OnDetailsBack(object sender, RoutedEventArgs e)
-    {
-        DetailsView.Visibility = Visibility.Collapsed;
-        DetailsView.DataContext = null;
-        Status.Visibility = Visibility.Collapsed;
-        LibraryView.Visibility = Visibility.Visible;
-        UpdateHomeHeader();
-        ScheduleLoadMore();
-    }
-
-    private async void OnPlayMovie(object sender, RoutedEventArgs e)
-    {
-        var movie = (MediaItem)((Button)sender).DataContext;
-        await RunAsync("Getting direct playback source…", async ct =>
-        {
-            CancelLoadMore();
-            var session = await client!.PrepareAsync(movie, ct);
+            if (movie.ChapterIndex != null && DetailsView.DataContext is MediaItem parent)
+            {
+                start = movie.ChapterStart;
+                movie = parent;
+            }
+            var session = await client!.PrepareAsync(movie, ct, start);
             if (ct.IsCancellationRequested)
             {
                 session.Input.Dispose();
@@ -603,7 +565,6 @@ public sealed partial class MainWindow : Window
             playingMovieId = movie.Id;
             await NavigateAsync(new PlayerPage(AppWindow, remote: session));
         });
-    }
 
     private void ShowError(string message)
     {
@@ -624,13 +585,12 @@ public sealed partial class MainWindow : Window
         if (!closing && previous.IsRemote && previous.Failure == null && client != null)
             await RunAsync("Refreshing resume progress…", async ct =>
             {
-                var movie = await client.GetMovieAsync(playingMovieId!, ct);
+                var movie = await client.GetMovieAsync(playingMovieId, ct);
                 ct.ThrowIfCancellationRequested();
-                int index = movies.ToList().FindIndex(item => item.Id == movie.Id);
-                if (index >= 0) movies[index] = movie;
-                if (DetailsView.Visibility == Visibility.Visible) ShowDetails(movie);
+                UpdateCards(movie.Id, movie.Data.UserData);
+                if (query.Page is BrowsePage.Home or BrowsePage.Suggestions)
+                    await RefreshSectionsAsync(ct);
             });
-        playingMovieId = null;
     }
 
     private async Task NavigateAsync(PlayerPage? next)
@@ -675,13 +635,13 @@ public sealed partial class MainWindow : Window
         e.Cancel = true;
         if (closing) return;
         closing = true;
+        HomeHeader.LayoutUpdated -= OnHeaderLayoutUpdated;
         Root.IsHitTestVisible = false;
         pending?.Cancel();
-        CancelLoadMore();
+        searchRequest?.Cancel();
         StopPosters();
         await Task.Yield();
         await operation;
-        await moreOperation;
         if (current != null) await current.StopAsync();
         WindowPlacement.Save(this);
         if (current?.Failure is { } failure) Trace.TraceWarning(failure.Message);

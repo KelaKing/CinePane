@@ -39,22 +39,31 @@ $null = $server.AddScript({
     $otherUser = [guid]::NewGuid().ToString('N')
     $library = [guid]::NewGuid().ToString('N')
     $secondLibrary = [guid]::NewGuid().ToString('N')
-    $archiveIds = @(1..80 | ForEach-Object { [guid]::NewGuid().ToString('N') })
+    $archiveIds = @(1..100 | ForEach-Object { [guid]::NewGuid().ToString('N') })
+    $person = [guid]::NewGuid().ToString('N')
+    $genre = [guid]::NewGuid().ToString('N')
+    $box = [guid]::NewGuid().ToString('N')
     $source = 'fixture+source'
     function Reply($obj) {
         $res.ContentType = 'application/json'
-        $res.Close([Text.Encoding]::UTF8.GetBytes(($obj | ConvertTo-Json -Depth 6 -Compress)), $false)
+        $res.Close([Text.Encoding]::UTF8.GetBytes((ConvertTo-Json -InputObject $obj -Depth 6 -Compress)), $false)
     }
     while ($listener.IsListening) {
         try { $ctx = $listener.GetContext() }
         catch [Net.HttpListenerException], [ObjectDisposedException] { if ($listener.IsListening) { throw }; break }
         $req = $ctx.Request
         $res = $ctx.Response
-        $path = $req.Url.AbsolutePath.Substring('/mock/'.Length)
+        $path = $req.Url.AbsolutePath.Substring('/mock/'.Length).Replace('-', '')
         $query = $req.QueryString
         if ($req.Url.Query.Contains($token) -or $req.Url.Query.Contains($otherToken)) { throw 'Credential in query' }
         if ($req.HasEntityBody) { $body = [IO.StreamReader]::new($req.InputStream).ReadToEnd() | ConvertFrom-Json }
         if ($path -eq 'System/Info/Public') { Reply @{ProductName='Jellyfin Server'; Version='mock'; Id='fixture'}; continue }
+        if ($path -eq 'Users/Public') {
+            if ($s.PublicUsers) { Reply @(@{Id=$otherUser; Name='second'; HasPassword=$true}) }
+            else { Reply @() }
+            continue
+        }
+        if ($path -eq 'QuickConnect/Enabled') { Reply $false; continue }
         if ($path -eq 'Users/AuthenticateByName') {
             if ($req.HttpMethod -ne 'POST') { throw 'Unexpected login' }
             if ($body.Username -eq 'second') {
@@ -68,21 +77,56 @@ $null = $server.AddScript({
         $second = $req.Headers['Authorization'] -like "MediaBrowser *Token=`"$otherToken`"*"
         if (!$second -and $req.Headers['Authorization'] -notlike "MediaBrowser *Token=`"$token`"*") { throw 'Missing media or API authorization' }
         if ($s.Mode -eq 'expired') { $res.StatusCode = 401; $res.Close(); continue }
-        $item = @{Name='Fixture movie';Id=$s.Movie;UserData=@{PlaybackPositionTicks=$s.Position}
+        $item = @{Name='Fixture movie';Id=$s.Movie;Type='Movie';UserData=@{PlaybackPositionTicks=$s.Position;IsFavorite=[bool]$s.Favorite;Played=[bool]$s.Played}
                   RunTimeTicks=36000000000L; ImageTags=@{Primary='mock-poster'}}
         switch ($path) {
             'Users/Me' {
                 $s.Restores++
+                $s.RestoredSecond = $second
                 if ($second) { Reply @{Id=$otherUser; Name='Second'} } else { Reply @{Id=$user; Name='Fixture'} }
             }
             'UserViews' {
-                Reply @{Items=@(@{Id=$library; Name='Movies'; CollectionType='movies'},
-                                @{Id=$secondLibrary; Name='Archive'; CollectionType='movies'})}
+                Reply @{Items=@(@{Id=$library; Name='Movies'; Type='CollectionFolder'; CollectionType='movies'},
+                                @{Id=$secondLibrary; Name='Archive'; Type='CollectionFolder'; CollectionType='movies'},
+                                @{Id=$person; Name='TV'; Type='CollectionFolder'; CollectionType='tvshows'})}
+            }
+            'UserItems/Resume' { $s.ResumeRequests++; Reply @{Items=@($item)} }
+            'Items/Latest' { $s.LatestRequests++; Reply @($item) }
+            'Movies/Recommendations' { Reply @(@{RecommendationType='SimilarToRecentlyPlayed';BaselineItemName='A movie';Items=@($item)}) }
+            'Items/Filters' { Reply @{Genres=@('Drama');Years=@(2024);OfficialRatings=@('PG')} }
+            'Items/Filters2' { Reply @{Tags=@('Test');AudioLanguages=@(@{Name='English';Value='eng'})} }
+            'Genres' { Reply @{Items=@(@{Id=$genre;Name='Drama';Type='Genre'});TotalRecordCount=1} }
+            "UserFavoriteItems/$($s.Movie)" {
+                if ($req.HttpMethod -notin 'POST','DELETE' -or [guid]$query['userId'] -ne [guid]$user) { throw 'Incorrect favorite request' }
+                $s.Favorite = $req.HttpMethod -eq 'POST'
+                $item.UserData.IsFavorite = $s.Favorite
+                Reply $item.UserData
+            }
+            "UserPlayedItems/$($s.Movie)" {
+                if ($req.HttpMethod -notin 'POST','DELETE' -or [guid]$query['userId'] -ne [guid]$user) { throw 'Incorrect played request' }
+                $s.Played = $req.HttpMethod -eq 'POST'
+                $item.UserData.Played = $s.Played
+                Reply $item.UserData
             }
             'Items' {
-                if ($query['parentId'] -notin $library,$secondLibrary -or $query['includeItemTypes'] -ne 'Movie') { throw 'Wrong library filter' }
+                $parent = ([string]$query['parentId']).Replace('-', '')
+                if ($query['includeItemTypes'] -eq 'BoxSet') {
+                    Reply @{Items=@(@{Id=$box;Name='Collection';Type='BoxSet'});TotalRecordCount=1}
+                    break
+                }
+                if ($parent -notin '',$library,$secondLibrary,$box -or $query['includeItemTypes'] -ne 'Movie') { throw 'Wrong library filter' }
                 $s.Search = $query['searchTerm']
                 $s.Offset = [int]$query['startIndex']
+                $s.Genre = $query['genres']
+                $s.Filter = $query['filters']
+                $s.Sort = $query['sortBy']
+                $s.FourK = $query['is4K']
+                $s.FavoritesOnly = $query['isFavorite'] -eq 'true'
+                $s.Parent = $parent
+                if ($s.FavoritesOnly) {
+                    if ($s.Favorite) { Reply @{Items=@($item);TotalRecordCount=1} } else { Reply @{Items=@();TotalRecordCount=0} }
+                    break
+                }
                 if ($s.Offset -gt 0 -and $s.FailMore) {
                     $s.FailMore = $false
                     $res.StatusCode = 503
@@ -93,14 +137,14 @@ $null = $server.AddScript({
                     Reply @{Items=@(); TotalRecordCount=0}
                     break
                 }
-                if ($query['parentId'] -eq $secondLibrary) {
+                if ($parent -eq $secondLibrary) {
                     $s.Library = 'Archive'
                     $all = @($item)
                     for ($i = 0; $i -lt $archiveIds.Count; $i++) {
                         $all += @{Id=$archiveIds[$i]; Name="Archive movie $i with a long title for layout testing"
                                   ProductionYear=2020; RunTimeTicks=54000000000L}
                     }
-                    $items = @($all | Select-Object -Skip $s.Offset -First 40)
+                    $items = @($all | Select-Object -Skip $s.Offset -First ([int]$query['limit']))
                     Reply @{Items=$items; TotalRecordCount=$all.Count}
                     break
                 }
@@ -113,7 +157,7 @@ $null = $server.AddScript({
                 $res.ContentType = 'image/png'
                 $res.Close($s.Poster, $false)
             }
-            "Items/$($s.Movie)/Images/Backdrop/0" {
+            "Items/$($s.Movie)/Images/Backdrop" {
                 if ($query['tag'] -ne 'mock-backdrop') { throw 'Incorrect backdrop tag' }
                 $s.Backdrops++
                 $res.ContentType = 'image/png'
@@ -126,14 +170,16 @@ $null = $server.AddScript({
                 $item.CommunityRating = 8.5
                 $item.OfficialRating = 'PG'
                 $item.BackdropImageTags = @('mock-backdrop')
-                $item.People = @(@{ Name='Fixture director'; Type='Director' },
-                                 @{ Name='Fixture actor'; Type='Actor'; Role='Hero' })
+                $item.Chapters = @(@{Name='Opening'; StartPositionTicks=0L}, @{Name='Part two'; StartPositionTicks=300000000L})
+                $item.People = @(@{ Id=$user; Name='Fixture director'; Type='Director' },
+                                 @{ Id=$person; Name='Fixture actor'; Type='Actor'; Role='Hero' })
                 Reply $item
             }
-            "Items/$($archiveIds[-1])" { Reply @{Id=$archiveIds[-1]; Name='Archive movie 79'} }
+            "Items/$($archiveIds[-1])" { Reply @{Id=$archiveIds[-1]; Name='Archive movie 99'} }
+            { $_ -like 'Items/*/Similar' } { Reply @{Items=@($item)} }
             "Items/$($s.Movie)/PlaybackInfo" {
                 if (!$body.EnableDirectPlay -or $body.EnableDirectStream -or $body.EnableTranscoding -or !$body.DeviceProfile.DirectPlayProfiles -or
-                    $body.StartTimeTicks -ne $s.Position) { throw 'Invalid negotiation or resume point' }
+                    $body.StartTimeTicks -ne $(if ($null -eq $s.StartOverride) { $s.Position } else { $s.StartOverride })) { throw 'Invalid negotiation or resume point' }
                 $maxBitrate = $body.DeviceProfile.MaxStreamingBitrate
                 if ($null -eq $maxBitrate) { $maxBitrate = 8000000 }
                 $supportsDirectPlay = $s.Mode -ne 'remux' -and $maxBitrate -ge 8094783
@@ -193,7 +239,7 @@ $null = $server.AddScript({
                 $res.Close()
             }
             'Sessions/Logout' { $s.Logouts++; $res.StatusCode = 204; $res.Close() }
-            default { throw 'Unexpected endpoint or followed redirect' }
+            default { throw "Unexpected endpoint: $path" }
         }
     }
 }).AddArgument($listener).AddArgument($state)
@@ -206,21 +252,49 @@ function Get-Movie {
     }
 }
 
-function Start-Login([string]$serverAddress, [string]$name, [switch]$temporary) {
-    Wait-For 'login' { (Find-Control 'LoginButton').Current.IsEnabled }
+function Start-Connection([string]$serverAddress) {
+    Wait-For 'server selection' { (Find-Control 'ConnectButton').Current.IsEnabled }
     $editor = (Find-Control 'ServerAddress').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern)
     $editor.SetValue($serverAddress)
-    (Find-Control 'Username').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue($name)
-    $remember = (Find-Control 'Remember').GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern)
-    if ($remember.Current.ToggleState -ne 'On') { throw 'Remember login should default to checked' }
-    if ($temporary) { $remember.Toggle() }
     if ($editor.Current.Value -ne $serverAddress) { throw 'Not pointing to mock' }
-    Invoke-Button 'LoginButton'
+    Invoke-Button 'ConnectButton'
+}
+
+function Open-ListItem([string]$id, [int]$index = 0) {
+    $itemCondition = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty,
+        [Windows.Automation.ControlType]::ListItem)
+    Wait-For "$id item $index" {
+        $list = Find-Control $id
+        $list.Current.IsEnabled -and $list.FindAll([Windows.Automation.TreeScope]::Descendants, $itemCondition).Count -gt $index
+    }
+    $items = (Find-Control $id).FindAll([Windows.Automation.TreeScope]::Descendants, $itemCondition)
+    $items[$index].GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+}
+
+function Open-Library([int]$index = 0) {
+    Open-ListItem 'MyMedia' $index
+    Wait-For 'movie library' { Get-Movie }
 }
 
 function Connect-Mock([string]$name = 'fixture', [switch]$temporary) {
-    Start-Login $address $name -temporary:$temporary
-    Wait-For 'movie library' { Get-Movie }
+    $state.PublicUsers = $name -eq 'second'
+    Start-Connection $address
+    if ($state.PublicUsers) {
+        Wait-For 'public user tiles' { (Find-Control 'ManualButton').Current.IsEnabled }
+        Open-ListItem 'UserChoices'
+    }
+    Wait-For 'manual login' { (Find-Control 'LoginButton').Current.IsEnabled }
+    $user = (Find-Control 'Username').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern)
+    if ($state.PublicUsers) {
+        if ($user.Current.Value -ne $name) { throw 'Public user selection did not populate login' }
+    } else { $user.SetValue($name) }
+    $remember = (Find-Control 'Remember').GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern)
+    if ($remember.Current.ToggleState -ne 'On') { throw 'Remember login should default to checked' }
+    if ($temporary) { $remember.Toggle() }
+    Invoke-Button 'LoginButton'
+    Wait-For 'home sections' { (Find-Control 'Latest Archive') -and (Find-Control 'Continue Watching') -and (Find-Control 'MyMedia').Current.IsEnabled }
+    if ((Find-Control 'Latest TV') -or !$state.ResumeRequests -or $state.LatestRequests -lt 2) { throw 'Incorrect movie home sections' }
+    Open-Library
 }
 
 function Assert-Localhost([Net.IPAddress]$ip) {
@@ -230,7 +304,7 @@ function Assert-Localhost([Net.IPAddress]$ip) {
     $peer = $null
     try {
         $port = $probe.LocalEndpoint.Port
-        Start-Login "http://localhost:$port/mock" 'fixture'
+        Start-Connection "http://localhost:$port/mock"
         if (!$probe.Server.Poll(1500000, 'SelectRead')) { throw "Slow localhost connection to $ip" }
         $peer = $probe.AcceptTcpClient()
         $peer.ReceiveTimeout = 2000
@@ -242,7 +316,7 @@ function Assert-Localhost([Net.IPAddress]$ip) {
         }
         if (!$foundHost) { throw 'The localhost Host header was rewritten' }
         Invoke-Button 'CancelButton'
-        Wait-For 'cancel localhost request' { (Find-Control 'LoginButton').Current.IsEnabled }
+        Wait-For 'cancel localhost request' { (Find-Control 'ConnectButton').Current.IsEnabled }
         Write-Host "Verified localhost connection to $ip and preserved Host header."
     } finally {
         if ($peer) { $peer.Dispose() }
@@ -275,17 +349,31 @@ function Invoke-AccountAction([string]$id) {
     Invoke-Button $id
 }
 
+function Find-NamedControl([string]$name) {
+    $window.FindFirst([Windows.Automation.TreeScope]::Descendants, [Windows.Automation.PropertyCondition]::new(
+        [Windows.Automation.AutomationElement]::NameProperty, $name))
+}
+
+function Select-Option([string]$button, [string]$name) {
+    Invoke-Button $button
+    Wait-For $name { (Find-NamedControl $name).Current.IsEnabled }
+    $control = Find-NamedControl $name
+    $control.SetFocus()
+    [ClientKeys]::Press($app.MainWindowHandle, 0x0D)
+}
+
 function Assert-TitleSearch {
-    $box = (Find-Control 'Search').Current.BoundingRectangle
+    $box = (Find-Control 'SearchButton').Current.BoundingRectangle
     $account = (Find-Control 'AccountButton').Current.BoundingRectangle
     $scale = $account.Height / 40
     $y = $box.Top + $box.Height / 2
-    if ($box.IsEmpty -or $box.Width -lt 100 * $scale -or $box.Right -gt $account.Left -or
+    if ($box.IsEmpty -or $box.Width -lt 38 * $scale -or $box.Right -gt $account.Left -or
         $y -lt $account.Top -or $y -gt $account.Bottom -or $box.Bottom -gt (Find-Control 'RefreshButton').Current.BoundingRectangle.Top) {
         throw "Search does not fit in the title bar: search=$box account=$account"
     }
     # UI Automation can focus an edit even when the window consumes mouse input as a drag.
-    foreach ($x in ($box.Left + 8 * $scale), ($box.Right - 16 * $scale), ($account.Left + $account.Width / 2)) {
+    foreach ($x in ($box.Left + 8 * $scale), ($box.Right - 16 * $scale), ($account.Left + $account.Width / 2),
+        ((Find-Control 'MenuButton').Current.BoundingRectangle.Left + 20 * $scale)) {
         Wait-For "clickable title bar control at $x,$y" { [ClientKeys]::HitTest($app.MainWindowHandle, $x, $y) -eq 1 }
     }
     if ([ClientKeys]::HitTest($app.MainWindowHandle, ($account.Right + 20 * $scale), $y) -ne 2) {
@@ -293,13 +381,9 @@ function Assert-TitleSearch {
     }
 }
 
-function Assert-LibraryLayout([bool]$compact, [double]$scale) {
-    $picker = Find-Control $(if ($compact) { 'CompactPicker' } else { 'LibraryPicker' })
-    if (!$picker -or $picker.Current.IsOffscreen) { throw 'Expected library navigation is not visible' }
-    $hidden = Find-Control $(if ($compact) { 'LibraryPicker' } else { 'CompactPicker' })
-    if ($hidden -and !$hidden.Current.IsOffscreen) { throw 'Both library navigation modes are visible' }
+function Assert-LibraryLayout([double]$scale) {
     $bounds = $window.Current.BoundingRectangle
-    foreach ($id in 'AccountButton', 'Search', 'RefreshButton') {
+    foreach ($id in 'AccountButton', 'SearchButton', 'RefreshButton', 'MenuButton', 'MoviesTab', 'GenresTab') {
         $control = Find-Control $id
         if (!$control -or $control.Current.IsOffscreen) { throw "$id is not visible" }
         $rect = $control.Current.BoundingRectangle
@@ -334,15 +418,13 @@ function Assert-LibraryLayout([bool]$compact, [double]$scale) {
         if ($rect.Width -lt 120 * $scale -or $rect.Width -gt 230 * $scale -or
             $rect.Right -gt $list.Current.BoundingRectangle.Right + 1) { throw 'Poster cards have invalid responsive widths' }
     }
-    if (!$compact) {
-        $poster = $items[0].FindFirst([Windows.Automation.TreeScope]::Descendants,
-            [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::AutomationIdProperty, 'Poster'))
-        if (!$poster) { throw 'Poster image is not accessible' }
-        Wait-For 'poster image layout' { !$poster.Current.BoundingRectangle.IsEmpty }
-        $image = $poster.Current.BoundingRectangle
-        if ($image.Height -le 0 -or [Math]::Abs($image.Width / $image.Height - 2 / 3) -gt 0.01) {
-            throw "Responsive poster did not retain its 2:3 aspect ratio: image=$image"
-        }
+    $poster = $items[0].FindFirst([Windows.Automation.TreeScope]::Descendants,
+        [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::AutomationIdProperty, 'Poster'))
+    if (!$poster) { throw 'Poster image is not accessible' }
+    Wait-For 'poster image layout' { !$poster.Current.BoundingRectangle.IsEmpty }
+    $image = $poster.Current.BoundingRectangle
+    if ($image.Height -le 0 -or [Math]::Abs($image.Width / $image.Height - 2 / 3) -gt 0.01) {
+        throw "Responsive poster did not retain its 2:3 aspect ratio: image=$image"
     }
 }
 
@@ -355,7 +437,7 @@ try {
         $bounds = $window.Current.BoundingRectangle
         [Math]::Abs(($form.Left + $form.Right - $bounds.Left - $bounds.Right) / 2) -lt 3
     }
-    $scale = (Find-Control 'LoginButton').Current.BoundingRectangle.Height / 44
+    $scale = (Find-Control 'ServerAddress').Current.BoundingRectangle.Width / 420
     $window.GetCurrentPattern([Windows.Automation.TransformPattern]::Pattern).Resize(200 * $scale, 200 * $scale)
     Wait-For 'minimum window size' {
         $bounds = $window.Current.BoundingRectangle
@@ -385,14 +467,27 @@ try {
         (Find-Control 'DetailsGenres').Current.Name -notmatch 'Drama.*Adventure' -or
         (Find-Control 'DetailsOverview').Current.Name -ne 'A fixture synopsis.' -or
         (Find-Control 'DetailsDirectors').Current.Name -notmatch 'Fixture director' -or
-        (Find-Control 'DetailsCast').Current.Name -notmatch 'Fixture actor.*Hero' -or
+        !(Find-Control 'DetailsCast') -or !(Find-Control 'More Like This') -or !(Find-Control 'Scenes') -or
         (Find-Control 'DetailsPlayLabel').Current.Name -notmatch '0:01:30') { throw 'Incorrect movie details or unwanted autoplay' }
+    Invoke-Button 'DetailsFavorite'
+    Wait-For 'favorite saved' { $state.Favorite -and (Find-Control 'DetailsFavorite').Current.Name -eq 'Remove from favorites' }
+    Invoke-Button 'DetailsPlayed'
+    Wait-For 'played saved' { $state.Played -and (Find-Control 'DetailsPlayed').Current.Name -eq 'Mark unplayed' }
+    Invoke-Button 'DetailsPlayed'
+    Wait-For 'played removed' { !$state.Played -and (Find-Control 'DetailsPlayed').Current.Name -eq 'Mark played' }
     $state.Mode = 'remux'
     Invoke-Button 'DetailsPlay'
     Wait-For 'resume from details without leaving on failure' {
         $state.Requested -eq $state.Position -and (Find-Control 'Status').Current.Name -match 'Direct Play' -and
             (Find-Control 'DetailsPlay').Current.IsEnabled
     }
+    $state.StartOverride = 0L
+    Invoke-Button 'Replay'
+    Wait-For 'play from beginning' { $state.Requested -eq 0 -and (Find-Control 'Replay').Current.IsEnabled }
+    $state.StartOverride = 300000000L
+    Open-ListItem 'Scenes' 1
+    Wait-For 'chapter playback' { $state.Requested -eq $state.StartOverride -and (Find-Control 'Replay').Current.IsEnabled }
+    $state.StartOverride = $null
     $state.Position = 0L
     $state.Session = $null
     Invoke-Button 'DetailsBack'
@@ -408,20 +503,32 @@ try {
     })
     $state.Mode = 'play'
     Write-Host 'Verified poster quick play, details, resume and back navigation.'
+    Invoke-Button 'LibraryFavoritesTab'
+    Wait-For 'library favorites' { $state.FavoritesOnly -and $state.Parent -and (Get-Movie) }
+    Invoke-Button 'HomeButton'
+    Wait-For 'home' { (Find-Control 'FavoritesTab').Current.IsEnabled }
+    Invoke-Button 'FavoritesTab'
+    Wait-For 'global favorites' { $state.FavoritesOnly -and !$state.Parent -and (Get-Movie) }
+    Open-Details
+    Invoke-Button 'DetailsFavorite'
+    Wait-For 'favorite removed' { !$state.Favorite -and (Find-Control 'DetailsFavorite').Current.Name -eq 'Add to favorites' }
+    Invoke-Button 'DetailsBack'
+    Wait-For 'empty favorites' { (Find-Control 'EmptyState').Current.Name -eq 'No favorites yet.' -and !(Get-Movie) }
+    Write-Host 'Verified server-side watched state and library and global favorites.'
     Invoke-AccountAction 'SwitchButton'
     Connect-Mock 'second'
     Assert-TitleSearch
     Stop-Client
     Start-Client $Exe
     Wait-For 'restore most recent account' {
-        $state.Restores -eq 1 -and (Find-Control 'Account').Current.Name -like 'Second*' -and (Get-Movie)
+        $state.Restores -eq 1 -and $state.RestoredSecond -and (Find-Control 'MyMedia').Current.IsEnabled
     }
     if ($state.Logouts -ne 0) { throw 'Switch or close signed out a remembered account' }
     Invoke-AccountAction 'LogoutButton'
     Wait-For 'preserve other account' { (Find-Control 'RestoreButton').Current.IsEnabled }
     Invoke-Button 'RestoreButton'
     Wait-For 'restore original account' {
-        $state.Restores -eq 2 -and (Find-Control 'Account').Current.Name -like 'Fixture*' -and (Get-Movie)
+        $state.Restores -eq 2 -and !$state.RestoredSecond -and (Find-Control 'MyMedia').Current.IsEnabled
     }
     Write-Host 'Restored last account and retained first account after sign-out.'
 
@@ -429,36 +536,66 @@ try {
     $transform.Move(40, 40)
     $scale = (Find-Control 'AccountButton').Current.BoundingRectangle.Height / 40
     $transform.Resize(960 * $scale, 560 * $scale)
-    Wait-For 'library sidebar' { Find-Control 'LibraryPicker' }
-    $entries = (Find-Control 'LibraryPicker').FindAll([Windows.Automation.TreeScope]::Descendants,
-        [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty,
-            [Windows.Automation.ControlType]::ListItem))
-    $entries[1].GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
-    Wait-For 'second library' { $state.Library -eq 'Archive' -and (Find-Control 'PageLabel').Current.Name -match '^Movies   40 / 81$' }
-    Assert-LibraryLayout $false $scale
-    foreach ($width in 820, 800) {
+    Open-Library 1
+    Wait-For 'second library' { $state.Library -eq 'Archive' -and (Find-Control 'PageLabel').Current.Name -match '^1.100 of 101$' }
+    Assert-LibraryLayout $scale
+    foreach ($width in 820, 800, 960) {
         $transform.Resize($width * $scale, 560 * $scale)
-        Wait-For 'compact library navigation' { Find-Control 'CompactPicker' }
-        Assert-LibraryLayout $true $scale
+        Wait-For 'responsive navigation' { [Math]::Abs($window.Current.BoundingRectangle.Width - $width * $scale) -lt 3 }
+        Assert-LibraryLayout $scale
     }
-    $compact = Find-Control 'CompactPicker'
-    $compact.SetFocus()
-    [ClientKeys]::Press($app.MainWindowHandle, 0x26)
-    Wait-For 'compact library switch' { $state.Library -eq 'Movies' -and (Get-Movie) }
-    $compact.SetFocus()
-    [ClientKeys]::Press($app.MainWindowHandle, 0x28)
-    Wait-For 'compact library selection sync' { $state.Library -eq 'Archive' -and (Find-Control 'PageLabel').Current.Name -match '^Movies   40 / 81$' }
-    $transform.Resize(960 * $scale, 560 * $scale)
-    Wait-For 'restore library sidebar' { Find-Control 'LibraryPicker' }
-    Assert-LibraryLayout $false $scale
-    Write-Host 'Verified responsive poster columns, compact navigation, title-bar search and drag regions.'
-    $search = (Find-Control 'Search').FindFirst([Windows.Automation.TreeScope]::Descendants,
-        [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty,
-            [Windows.Automation.ControlType]::Edit))
+    Select-Option 'SortButton' 'Community rating'
+    Wait-For 'server sort order' { $state.Sort -match '^CommunityRating,SortName,ProductionYear$' -and (Get-Movie) }
+    Select-Option 'FilterButton' 'Unplayed'
+    Wait-For 'server filter' { $state.Filter -eq 'IsUnplayed' -and (Get-Movie) }
+    Select-Option 'FilterButton' ('More filters' + [char]0x2026)
+    Wait-For 'server filter choices' { (Find-NamedControl '4K').Current.IsEnabled }
+    (Find-NamedControl '4K').GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern).Toggle()
+    (Find-NamedControl 'Apply').GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+    Wait-For 'combined filters' { $state.FourK -eq 'true' -and $state.Filter -eq 'IsUnplayed' -and (Get-Movie) }
+    Select-Option 'FilterButton' 'Reset filters'
+    Wait-For 'reset filters' { !$state.FourK -and !$state.Filter -and (Get-Movie) }
+    Select-Option 'ViewButton' 'List'
+    Wait-For 'list layout' {
+        $first = Get-Movie
+        $first -and $first.Current.BoundingRectangle.Width -gt (Find-Control 'Movies').Current.BoundingRectangle.Width * .9
+    }
+    Select-Option 'ViewButton' 'Poster'
+    Wait-For 'poster layout restored' { (Get-Movie) -and (Get-Movie).Current.BoundingRectangle.Width -lt 230 * $scale }
+    Assert-LibraryLayout $scale
+    $scroll = (Find-Control 'Movies').GetCurrentPattern([Windows.Automation.ScrollPattern]::Pattern)
+    $scroll.SetScrollPercent(-1, 100)
+    Wait-For 'bottom of library page' { $scroll.Current.VerticalScrollPercent -gt 99 }
+    Invoke-Button 'SearchButton'
+    Wait-For 'search page' { (Find-Control 'SearchSuggestions').Current.IsEnabled }
+    Invoke-Button 'DetailsBack'
+    Wait-For 'library scroll position restored' {
+        (Get-Movie) -and (Find-Control 'Movies').GetCurrentPattern([Windows.Automation.ScrollPattern]::Pattern).Current.VerticalScrollPercent -gt 99
+    }
+    Invoke-Button 'SuggestionsTab'
+    Wait-For 'recommendations' { (Find-Control 'Because you watched A movie').Current.IsEnabled }
+    Invoke-Button 'CollectionsTab'
+    Wait-For 'collections' { (Get-Movie).Current.Name -match 'Collection' }
+    Invoke-Button 'GenresTab'
+    Wait-For 'genres' { (Get-Movie).Current.Name -match 'Drama' }
+    Open-ListItem 'Movies'
+    Wait-For 'genre movies' { $state.Genre -eq 'Drama' -and (Get-Movie) }
+    Invoke-Button 'DetailsBack'
+    Wait-For 'back to genres' { (Get-Movie).Current.Name -match 'Drama' }
+    Invoke-Button 'MoviesTab'
+    Wait-For 'movies' { (Find-Control 'NextPage').Current.IsEnabled }
+    Write-Host 'Verified responsive posters, library tabs, title-bar input and drag regions.'
+    Invoke-Button 'SearchButton'
+    Wait-For 'search suggestions' { (Find-Control 'SearchSuggestions').Current.IsEnabled }
+    $editCondition = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty,
+        [Windows.Automation.ControlType]::Edit)
+    Wait-For 'search editor' {
+        (Find-Control 'Search').FindFirst([Windows.Automation.TreeScope]::Descendants, $editCondition).Current.IsEnabled
+    }
+    $search = (Find-Control 'Search').FindFirst([Windows.Automation.TreeScope]::Descendants, $editCondition)
     $search.SetFocus()
     $search.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue('film & tv')
-    [ClientKeys]::Press($app.MainWindowHandle, 0x0D)
-    Wait-For 'escaped movie search' { $state.Search -eq 'film & tv' -and (Find-Control 'PageLabel').Current.Name -match '^Movies   40 / 81$' }
+    Wait-For 'debounced escaped movie search' { $state.Search -eq 'film & tv' -and (Get-Movie) }
     $search.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue('no results')
     [ClientKeys]::Press($app.MainWindowHandle, 0x0D)
     Wait-For 'empty search result' {
@@ -466,47 +603,42 @@ try {
             (Find-Control 'EmptyState').Current.Name -match '^No matching movies found.$'
     }
     $search.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue('')
-    Wait-For 'clear search resets results' { !$state.Search -and !$state.Offset -and (Get-Movie) }
+    Wait-For 'clear search restores suggestions' { !$state.Search -and !$state.Offset -and (Find-Control 'SearchSuggestions') }
     $search.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue('film & tv')
     [ClientKeys]::Press($app.MainWindowHandle, 0x0D)
-    Wait-For 'search after empty state' { $state.Search -eq 'film & tv' -and (Find-Control 'PageLabel').Current.Name -match '^Movies   40 / 81$' }
-    if ((Find-Control 'NextPage') -or (Find-Control 'PreviousPage')) { throw 'Manual pagination is visible' }
-    $scroll = (Find-Control 'Movies').GetCurrentPattern([Windows.Automation.ScrollPattern]::Pattern)
+    Wait-For 'search after empty state' { $state.Search -eq 'film & tv' -and (Find-Control 'MoreMovies').Current.IsEnabled }
+    Invoke-Button 'MoreMovies'
+    Wait-For 'all results' { $state.Search -eq 'film & tv' -and (Find-Control 'PageLabel').Current.Name -match '^1.100 of 101$' }
     $state.FailMore = $true
-    $scroll.SetScrollPercent(-1, 100)
+    Invoke-Button 'NextPage'
     Wait-For 'load failure reported' { (Find-Control 'Status').Current.Name -match 'HTTP 503' }
-    if ((Find-Control 'PageLabel').Current.Name -notmatch '^Movies   40 / 81$') { throw 'Load failure lost existing movies' }
-    $scroll.SetScrollPercent(-1, 0)
-    Wait-For 'scroll away before retry' { $scroll.Current.VerticalScrollPercent -eq 0 }
-    $scroll.SetScrollPercent(-1, 100)
-    Wait-For 'automatic second batch' { $state.Search -eq 'film & tv' -and $state.Offset -eq 40 -and
-        (Find-Control 'PageLabel').Current.Name -match '^Movies   80 / 81$' }
-    $scroll.SetScrollPercent(-1, 0)
-    Wait-For 'first batch retained' { (Get-Movie).Current.Name -match 'Fixture movie' }
-    $scroll.SetScrollPercent(-1, 100)
-    Wait-For 'automatic final batch' { $state.Offset -eq 80 -and (Find-Control 'PageLabel').Current.Name -match '^Movies   81 / 81$' }
-    $scroll.SetScrollPercent(-1, 100)
-    Wait-For 'last movie displayed' { (Get-Movie).Current.Name -match 'Archive movie 79' -or
-        $null -ne (Find-Control 'Movies').FindFirst([Windows.Automation.TreeScope]::Descendants,
-            [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty,
-                'Archive movie 79 with a long title for layout testing')) }
-    $last = (Find-Control 'Movies').FindAll([Windows.Automation.TreeScope]::Descendants,
-        [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty,
-            [Windows.Automation.ControlType]::ListItem)) | Select-Object -Last 1
-    $last.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+    if ((Find-Control 'PageLabel').Current.Name -notmatch '^1.100 of 101$') { throw 'Load failure lost existing movies' }
+    Invoke-Button 'NextPage'
+    Wait-For 'last movie displayed' { $state.Offset -eq 100 -and (Get-Movie).Current.Name -match 'Archive movie 99' }
+    Open-Details
     Wait-For 'details without optional metadata' {
-        (Find-Control 'DetailsTitle').Current.Name -eq 'Archive movie 79' -and (Find-Control 'DetailsPlay').Current.IsEnabled
+        (Find-Control 'DetailsTitle').Current.Name -eq 'Archive movie 99' -and (Find-Control 'DetailsPlay').Current.IsEnabled
     }
     if ((Find-Control 'DetailsCast') -or (Find-Control 'DetailsGenres')) { throw 'Previous movie metadata leaked' }
     (Find-Control 'DetailsPlay').SetFocus()
     [ClientKeys]::Press($app.MainWindowHandle, 0x1B)
-    Wait-For 'preserved search and scroll after details' {
-        (Find-Control 'Movies') -and $scroll.Current.VerticalScrollPercent -gt 99 -and $state.Search -eq 'film & tv' -and $state.Offset -eq 80
+    Wait-For 'preserved search and page after details' {
+        (Get-Movie) -and $state.Search -eq 'film & tv' -and $state.Offset -eq 100
     }
-    $entries[0].GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    Invoke-Button 'PreviousPage'
+    Wait-For 'previous page' { !$state.Offset -and (Find-Control 'NextPage').Current.IsEnabled }
+    Invoke-Button 'MenuButton'
+    Open-ListItem 'LibraryPicker'
     Wait-For 'reset search and page' { $state.Library -eq 'Movies' -and !$state.Search -and !$state.Offset -and (Get-Movie) }
-    Write-Host 'Verified libraries, posters, search and automatic loading.'
-    if ($LibraryOnly) { return }
+    Write-Host 'Verified libraries, posters, search suggestions, paging, retry and drawer navigation.'
+    if ($LibraryOnly) {
+        $state.Mode = 'expired'
+        Invoke-Button 'RefreshButton'
+        Wait-For 'SDK session expiration' { (Find-Control 'ConnectButton').Current.IsEnabled }
+        if ((Find-Control 'RestoreButton') -or (Find-Control 'SearchButton')) { throw 'Expired login was retained' }
+        Write-Host 'Verified expired SDK session returns to server selection.'
+        return
+    }
     Open-Details
     Invoke-Button 'DetailsPlay'
     Wait-For 'player' { (Find-Control 'InfoButton').Current.IsEnabled }
@@ -570,7 +702,7 @@ try {
     Write-Host 'Cancelled in-flight media read.'
     $state.Mode = 'expired'
     Invoke-Button 'RefreshButton'
-    Wait-For 'expired login' { (Find-Control 'LoginButton').Current.IsEnabled }
+    Wait-For 'expired login' { (Find-Control 'ConnectButton').Current.IsEnabled }
     if (Find-Control 'Search') { throw 'Search is visible after login expiration' }
     $state.Mode = 'play'
     $state.Position = 0L
@@ -583,7 +715,7 @@ try {
     if ($state.Stops -ne 3) { throw 'Window close did not stop playback exactly once' }
     if ($state.Logouts -ne 2) { throw 'Temporary login was not signed out' }
     Start-Client $Exe
-    Wait-For 'no temporary login saved' { (Find-Control 'LoginButton').Current.IsEnabled }
+    Wait-For 'no temporary login saved' { (Find-Control 'ConnectButton').Current.IsEnabled }
     if ((Find-Control 'RestoreButton') -or $state.Restores -ne 2) { throw 'Temporary account persisted' }
 } finally {
     $null = $state.ReleaseDelay.Set()

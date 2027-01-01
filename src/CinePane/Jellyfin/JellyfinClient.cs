@@ -10,6 +10,9 @@ using System.Net.Sockets;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using Jellyfin.Sdk;
+using Jellyfin.Sdk.Generated.Models;
+using Microsoft.Kiota.Abstractions;
 
 namespace CinePane.Jellyfin;
 
@@ -29,42 +32,8 @@ internal sealed class SavedLogin
     public DateTimeOffset LastUsed { get; init; }
 }
 
-internal sealed record UserData(long PlaybackPositionTicks);
-internal sealed record Person(string Name, string Type, string? Role);
-internal sealed record MediaItem(string Id, string Name, int? ProductionYear, long? RunTimeTicks,
-    UserData? UserData, string? CollectionType, ImageTags? ImageTags)
+internal sealed partial class JellyfinClient : IDisposable
 {
-    public string[]? BackdropImageTags { get; init; }
-    public string? Overview { get; init; }
-    public string[]? Genres { get; init; }
-    public string? OfficialRating { get; init; }
-    public double? CommunityRating { get; init; }
-    public Person[]? People { get; init; }
-
-    public double Progress => RunTimeTicks is > 0 && UserData?.PlaybackPositionTicks is > 0
-        ? Math.Clamp(100.0 * UserData.PlaybackPositionTicks / RunTimeTicks.Value, 0, 100) : 0;
-
-    public string Resume => UserData?.PlaybackPositionTicks is > 0
-        ? $"Resume at {TimeSpan.FromTicks(UserData.PlaybackPositionTicks):h\\:mm\\:ss}" : "";
-
-    public string Description
-    {
-        get
-        {
-            string year = ProductionYear?.ToString() ?? "Movie";
-            string length = RunTimeTicks is > 0 ? $"  ·  {TimeSpan.FromTicks(RunTimeTicks.Value).TotalMinutes:0} min" : "";
-            return year + length;
-        }
-    }
-}
-internal sealed record ImageTags(string? Primary);
-internal sealed record ItemPage(MediaItem[] Items, int TotalRecordCount);
-
-internal sealed class JellyfinClient : IDisposable
-{
-    private sealed record ServerInfo(string Id, string ProductName, string Version);
-    private sealed record User(string Id, string Name);
-    private sealed record Authentication(User? User, string? AccessToken);
     private sealed record MediaSource(string Id, string Protocol, bool SupportsDirectPlay, bool RequiresOpening,
         bool RequiresClosing, bool IsInfiniteStream, bool IsRemote);
     private sealed record PlaybackInfo(MediaSource[]? MediaSources, string? PlaySessionId, string? ErrorCode);
@@ -88,12 +57,16 @@ internal sealed class JellyfinClient : IDisposable
             .Select(format => new { Format = format, Method = "Embed" }).ToArray()
     };
 
-    internal const int PageSize = 40;
+    private readonly JellyfinSdkSettings settings = new();
+    private readonly JellyfinApiClient api;
     private readonly HttpClient http;
     private readonly string deviceId;
     private Guid userId;
     internal string UserName { get; private set; } = "";
     internal string Version { get; private set; } = "";
+    internal string ServerName { get; private set; } = "";
+    internal UserConfiguration? Preferences { get; private set; }
+    internal bool QuickConnectEnabled { get; private set; }
 
     internal JellyfinClient(string address, string? savedDeviceId = null)
     {
@@ -115,7 +88,9 @@ internal sealed class JellyfinClient : IDisposable
             BaseAddress = new Uri(server.AbsoluteUri.TrimEnd('/') + "/"),
             Timeout = TimeSpan.FromSeconds(12)
         };
-        SetAuthorization(null);
+        settings.Initialize(ClientName, "0.1.0", "Windows", deviceId);
+        settings.SetServerUrl(http.BaseAddress.AbsoluteUri.TrimEnd('/'));
+        api = new JellyfinApiClient(new JellyfinRequestAdapter(new JellyfinAuthenticationProvider(settings), settings, http));
     }
 
     private static async ValueTask<Stream> ConnectLocalhostAsync(SocketsHttpConnectionContext context, CancellationToken ct)
@@ -154,90 +129,105 @@ internal sealed class JellyfinClient : IDisposable
         }
     }
 
-    private void SetAuthorization(string? token)
+    private async Task<PublicSystemInfo> CheckServerAsync(CancellationToken ct)
     {
-        string fields = $"Client=\"{ClientName}\", Device=\"Windows\", DeviceId=\"{deviceId}\", Version=\"0.1.0\"";
-        if (token != null)
-        {
-            if (token.Length == 0 || token.Any(c => c <= ' ' || c >= 127 || c is '"' or '\\' or ','))
-                throw new JellyfinException("The server returned an invalid access token.", true);
-            fields += $", Token=\"{token}\"";
-        }
-        http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("MediaBrowser", fields);
-    }
-
-    internal async Task<SavedLogin> SignInAsync(string username, string password, SavedLogin? saved, CancellationToken ct)
-    {
-        var info = await GetAsync<ServerInfo>("System/Info/Public", ct);
+        var info = await RequestAsync(api.System.Info.Public.GetAsync(cancellationToken: ct), ct);
         if (info.ProductName?.StartsWith("Jellyfin", StringComparison.OrdinalIgnoreCase) != true ||
             string.IsNullOrWhiteSpace(info.Id))
             throw new JellyfinException("This address did not return valid Jellyfin service information. Check the server root address and subpath.");
-        Version = info.Version;
+        Version = info.Version ?? "";
+        ServerName = info.ServerName ?? http.BaseAddress!.Authority;
+        return info;
+    }
 
-        User user;
-        string token;
+    internal async Task<UserDto[]> ConnectAsync(CancellationToken ct)
+    {
+        await CheckServerAsync(ct);
+        QuickConnectEnabled = await RequestAsync(api.QuickConnect.Enabled.GetAsync(cancellationToken: ct), ct);
+        return (await RequestAsync(api.Users.Public.GetAsync(cancellationToken: ct), ct)).ToArray();
+    }
+
+    internal async Task<SavedLogin> SignInAsync(string username, string password, SavedLogin? saved,
+        Action<string>? showCode, CancellationToken ct)
+    {
+        var info = await CheckServerAsync(ct);
+        if (saved != null && (saved.Server != http.BaseAddress!.AbsoluteUri || saved.ServerId != info.Id))
+            throw new JellyfinException("The server does not match the saved login. Sign in again.");
+
+        UserDto? user = null;
+        string? token = saved?.Token;
         if (saved == null)
         {
-            var result = await PostAsync<Authentication>("Users/AuthenticateByName", new { Username = username, Pw = password }, ct);
+            var result = showCode == null
+                ? await RequestAsync(api.Users.AuthenticateByName.PostAsync(new() { Username = username, Pw = password }, cancellationToken: ct), ct)
+                : await QuickSignInAsync(showCode, ct);
             if (result.User == null || string.IsNullOrEmpty(result.AccessToken))
                 throw new JellyfinException("The sign-in response is missing a user or access token.");
             user = result.User;
             token = result.AccessToken;
-            SetAuthorization(token);
         }
-        else
-        {
-            if (saved.Server != http.BaseAddress!.AbsoluteUri || saved.ServerId != info.Id)
-                throw new JellyfinException("The server does not match the saved login. Sign in again.");
-            token = saved.Token;
-            SetAuthorization(token);
-            user = await GetAsync<User>("Users/Me", ct);
-        }
-        userId = ParseId(user.Id);
+        if (string.IsNullOrEmpty(token) || token.Any(c => c <= ' ' || c >= 127 || c is '"' or '\\' or ','))
+            throw new JellyfinException("The server returned an invalid access token.", true);
+        settings.SetAccessToken(token);
+        http.DefaultRequestHeaders.Authorization = AuthenticationHeaderValue.Parse(settings.GetAuthorizationHeader());
+        user ??= await RequestAsync(api.Users.Me.GetAsync(cancellationToken: ct), ct);
+        userId = RequireId(user.Id);
         if (saved?.UserId is Guid expected && userId != expected)
             throw new JellyfinException("The saved login does not match the account returned by the server. Sign in again.", true);
-        UserName = user.Name;
+        UserName = user.Name ?? username;
+        Preferences = user.Configuration;
+        QuickConnectEnabled = await RequestAsync(api.QuickConnect.Enabled.GetAsync(cancellationToken: ct), ct);
         return new SavedLogin
         {
-            Server = http.BaseAddress!.AbsoluteUri, ServerId = info.Id, DeviceId = deviceId, Token = token,
+            Server = http.BaseAddress!.AbsoluteUri, ServerId = info.Id!, DeviceId = deviceId, Token = token,
             UserId = userId, UserName = user.Name, LastUsed = DateTimeOffset.UtcNow
         };
     }
 
-    internal async Task<MediaItem[]> GetLibrariesAsync(CancellationToken ct)
+    private async Task<AuthenticationResult> QuickSignInAsync(Action<string> showCode, CancellationToken ct)
     {
-        var views = await GetAsync<ItemPage>($"UserViews?userId={userId:N}", ct);
-        return views.Items?.OrderByDescending(v => v.CollectionType == "movies").ToArray()
-            ?? throw new JellyfinException("The server did not return a valid library list.");
+        var challenge = await RequestAsync(api.QuickConnect.Initiate.PostAsync(cancellationToken: ct), ct);
+        if (string.IsNullOrEmpty(challenge.Secret) || string.IsNullOrEmpty(challenge.Code))
+            throw new JellyfinException("The server returned an invalid Quick Connect request.");
+        showCode(challenge.Code);
+        for (int i = 0; i < 60; i++)
+        {
+            await Task.Delay(TimeSpan.FromSeconds(5), ct);
+            var state = await RequestAsync(api.QuickConnect.Connect.GetAsync(
+                r => r.QueryParameters.Secret = challenge.Secret, ct), ct);
+            if (state.Authenticated == true)
+                return await RequestAsync(api.Users.AuthenticateWithQuickConnect.PostAsync(
+                    new() { Secret = challenge.Secret }, cancellationToken: ct), ct);
+        }
+        throw new JellyfinException("Quick Connect expired. Try again.");
     }
 
-    internal async Task<ItemPage> GetMoviesAsync(MediaItem library, int offset, string search, CancellationToken ct)
+    internal async Task AuthorizeAsync(string code, CancellationToken ct)
     {
-        var result = await GetAsync<ItemPage>($"Items?userId={userId:N}&parentId={ParseId(library.Id):N}" +
-            $"&recursive=true&includeItemTypes=Movie&sortBy=SortName&sortOrder=Ascending&startIndex={offset}" +
-            $"&limit={PageSize}&enableUserData=true&enableTotalRecordCount=true&enableImages=true&enableImageTypes=Primary" +
-            (search.Length == 0 ? "" : $"&searchTerm={Uri.EscapeDataString(search)}"), ct);
-        return result.Items != null ? result : throw new JellyfinException("The server did not return a valid movie list.");
+        if (!await RequestAsync(api.QuickConnect.Authorize.PostAsync(r =>
+            { r.QueryParameters.UserId = userId; r.QueryParameters.Code = code; }, ct), ct))
+            throw new JellyfinException("Quick Connect authorization failed.");
     }
 
-    internal async Task<byte[]> GetImageAsync(string movieId, string tag, bool backdrop, CancellationToken ct)
+    internal Task<ForgotPasswordResult> ForgotPasswordAsync(string name, CancellationToken ct) =>
+        RequestAsync(api.Users.ForgotPassword.PostAsync(new() { EnteredUsername = name }, cancellationToken: ct), ct);
+
+    internal async Task RedeemPinAsync(string pin, CancellationToken ct)
     {
-        string image = backdrop ? "Backdrop/0?maxWidth=1600" : "Primary?maxWidth=360";
-        string path = $"Items/{ParseId(movieId):N}/Images/{image}&quality=85&tag={Uri.EscapeDataString(tag)}";
-        using var request = new HttpRequestMessage(HttpMethod.Get, path);
-        using var response = await SendAsync(request, HttpCompletionOption.ResponseContentRead, ct);
-        return await response.Content.ReadAsByteArrayAsync(ct);
+        var result = await RequestAsync(api.Users.ForgotPassword.Pin.PostAsync(new() { Pin = pin }, cancellationToken: ct), ct);
+        if (result.Success != true) throw new JellyfinException("Invalid or expired PIN.");
     }
 
-    internal Task<MediaItem> GetMovieAsync(string movieId, CancellationToken ct) =>
-        GetAsync<MediaItem>($"Items/{ParseId(movieId):N}?userId={userId:N}", ct);
+    internal Task ChangePasswordAsync(string current, string password, CancellationToken ct) =>
+        RequestAsync(api.Users.Password.PostAsync(new() { CurrentPw = current, NewPw = password },
+            r => r.QueryParameters.UserId = userId, ct), ct);
 
-    internal async Task<PlaybackSession> PrepareAsync(MediaItem movie, CancellationToken ct)
+    internal async Task<PlaybackSession> PrepareAsync(MediaItem movie, CancellationToken ct, long? startTicks = null)
     {
-        Guid itemId = ParseId(movie.Id);
+        Guid itemId = movie.Id;
         var item = await GetMovieAsync(movie.Id, ct);
-        long start = item.UserData?.PlaybackPositionTicks ?? 0;
-        if (start < 0 || start >= item.RunTimeTicks) start = 0;
+        long start = startTicks ?? item.Data.UserData?.PlaybackPositionTicks ?? 0;
+        if (start < 0 || start >= item.Data.RunTimeTicks) start = 0;
         var info = await PostAsync<PlaybackInfo>($"Items/{itemId:N}/PlaybackInfo", new
         {
             UserId = userId, StartTimeTicks = start, DeviceProfile = Profile,
@@ -274,7 +264,7 @@ internal sealed class JellyfinClient : IDisposable
         return await SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
     }
 
-    internal Task LogoutAsync(CancellationToken ct) => ReportAsync("Sessions/Logout", null, ct);
+    internal Task LogoutAsync(CancellationToken ct) => RequestAsync(api.Sessions.Logout.PostAsync(cancellationToken: ct), ct);
 
     internal async Task ReportAsync(string path, object? data, CancellationToken ct)
     {
@@ -283,8 +273,29 @@ internal sealed class JellyfinClient : IDisposable
         using var response = await SendAsync(request, HttpCompletionOption.ResponseContentRead, ct);
     }
 
-    private Task<T> GetAsync<T>(string path, CancellationToken ct) =>
-        ReadAsync<T>(new HttpRequestMessage(HttpMethod.Get, path), ct);
+    private static async Task RequestAsync(Task request, CancellationToken ct)
+    {
+        try { await request.ConfigureAwait(false); }
+        catch (ApiException ex) { throw ResponseError((HttpStatusCode)ex.ResponseStatusCode); }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested) { throw new JellyfinException("Connecting to Jellyfin timed out."); }
+        catch (HttpRequestException) { throw new JellyfinException("Could not connect to Jellyfin. Check the address, network, and certificate."); }
+        catch (Exception ex) when (ex is JsonException or FormatException or InvalidOperationException)
+        {
+            throw new JellyfinException("Could not parse the Jellyfin response. Check the server address and version.");
+        }
+    }
+
+    private static async Task<T> RequestAsync<T>(Task<T?> request, CancellationToken ct) where T : class
+    {
+        await RequestAsync((Task)request, ct).ConfigureAwait(false);
+        return await request.ConfigureAwait(false) ?? throw new JellyfinException("The server returned an empty response.");
+    }
+
+    private static async Task<bool> RequestAsync(Task<bool?> request, CancellationToken ct)
+    {
+        await RequestAsync((Task)request, ct).ConfigureAwait(false);
+        return await request.ConfigureAwait(false) ?? throw new JellyfinException("The server returned an empty response.");
+    }
 
     private Task<T> PostAsync<T>(string path, object data, CancellationToken ct) =>
         ReadAsync<T>(new HttpRequestMessage(HttpMethod.Post, path) { Content = JsonContent.Create(data, options: Json) }, ct);
@@ -313,7 +324,10 @@ internal sealed class JellyfinClient : IDisposable
         if (response.IsSuccessStatusCode) return response;
         var status = response.StatusCode;
         response.Dispose();
-        throw status switch
+        throw ResponseError(status);
+    }
+
+    private static JellyfinException ResponseError(HttpStatusCode status) => status switch
         {
             HttpStatusCode.Unauthorized => new JellyfinException("Sign-in failed or the session expired. Sign in again.", true),
             HttpStatusCode.Forbidden => new JellyfinException("The server denied access. Check the account permissions."),
@@ -321,10 +335,14 @@ internal sealed class JellyfinClient : IDisposable
                 new JellyfinException("Redirect blocked. Enter the final Jellyfin server address directly."),
             _ => new JellyfinException($"Jellyfin request failed (HTTP {(int)status}).")
         };
-    }
 
-    private static Guid ParseId(string value) => Guid.TryParse(value, out var id) && id != Guid.Empty
+    private static Guid ParseId(string value) => RequireId(Guid.TryParse(value, out var id) ? id : null);
+    internal static Guid RequireId(Guid? value) => value is Guid id && id != Guid.Empty
         ? id : throw new JellyfinException("Invalid Jellyfin identifier. Sign in again or refresh the library.");
 
-    public void Dispose() => http.Dispose();
+    public void Dispose()
+    {
+        api.Dispose();
+        http.Dispose();
+    }
 }
