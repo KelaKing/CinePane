@@ -1,4 +1,5 @@
 using System;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Net;
@@ -73,6 +74,7 @@ internal sealed class JellyfinClient : IDisposable
     private static readonly object Profile = new
     {
         Name = ClientName,
+        MaxStreamingBitrate = int.MaxValue,
         DirectPlayProfiles = new[]
         {
             new
@@ -246,7 +248,16 @@ internal sealed class JellyfinClient : IDisposable
         var source = info.MediaSources?.FirstOrDefault(s => s.SupportsDirectPlay && s.Protocol == "File" &&
             !s.IsRemote && !s.RequiresOpening && !s.RequiresClosing && !s.IsInfiniteStream && !string.IsNullOrEmpty(s.Id));
         if (info.ErrorCode != null || source == null)
+        {
+            var sources = info.MediaSources ?? [];
+            Trace.TraceWarning($"Jellyfin Direct Play rejected: ErrorCode={info.ErrorCode ?? "(none)"}; " +
+                $"SourceCount={sources.Length}; " +
+                string.Join("; ", sources.Select((s, i) =>
+                    $"Source[{i}]: Protocol={s.Protocol ?? "(none)"}, SupportsDirectPlay={s.SupportsDirectPlay}, " +
+                    $"IsRemote={s.IsRemote}, RequiresOpening={s.RequiresOpening}, RequiresClosing={s.RequiresClosing}, " +
+                    $"IsInfiniteStream={s.IsInfiniteStream}, HasId={!string.IsNullOrEmpty(s.Id)}")));
             throw new JellyfinException("No direct playback source is available for this movie. Only Direct Play is supported; remuxing and transcoding are not.");
+        }
         if (string.IsNullOrWhiteSpace(info.PlaySessionId)) throw new JellyfinException("The server did not return a playback session identifier.");
 
         // Never use the server's filesystem path, arbitrary URLs or required headers as a media endpoint.

@@ -132,8 +132,11 @@ $null = $server.AddScript({
             }
             "Items/$($archiveIds[-1])" { Reply @{Id=$archiveIds[-1]; Name='Archive movie 79'} }
             "Items/$($s.Movie)/PlaybackInfo" {
-                if (!$body.EnableDirectPlay -or $body.EnableTranscoding -or !$body.DeviceProfile.DirectPlayProfiles -or
+                if (!$body.EnableDirectPlay -or $body.EnableDirectStream -or $body.EnableTranscoding -or !$body.DeviceProfile.DirectPlayProfiles -or
                     $body.StartTimeTicks -ne $s.Position) { throw 'Invalid negotiation or resume point' }
+                $maxBitrate = $body.DeviceProfile.MaxStreamingBitrate
+                if ($null -eq $maxBitrate) { $maxBitrate = 8000000 }
+                $supportsDirectPlay = $s.Mode -ne 'remux' -and $maxBitrate -ge 8094783
                 $s.Session = [guid]::NewGuid().ToString('N')
                 $s.Requested = $body.StartTimeTicks
                 if ($s.Mode -eq 'delay') {
@@ -143,7 +146,7 @@ $null = $server.AddScript({
                     break
                 }
                 Reply @{PlaySessionId=$s.Session; MediaSources=@(@{
-                    Id=$source; Protocol='File'; Path='not-a-local-file'; SupportsDirectPlay=($s.Mode -ne 'remux')
+                    Id=$source; Protocol='File'; Path='not-a-local-file'; SupportsDirectPlay=$supportsDirectPlay
                     SupportsDirectStream=$true; SupportsTranscoding=$true
                 })}
             }
